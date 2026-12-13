@@ -43,6 +43,7 @@ class AppModel {
     var inputImage: NSImage? = nil
 #else
     var inputImage: UIImage? = nil
+    var originalInputImage: UIImage?
 #endif
     var isProcessingImage: Bool = false
     var showImagePreview: Bool = false

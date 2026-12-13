@@ -3,8 +3,6 @@
 
 #if os(iOS)
 import SwiftUI
-import PhotosUI
-import os
 
 /// Small-screen layout: the 3D canvas is the full screen (Maps / Find My).
 /// Create lives in an in-window bottom panel that hugs the composer at peek, then
@@ -19,7 +17,6 @@ struct IPhoneContentView: View {
     @Binding var resetTrigger: Int
 
     @State private var panelLevel: PhonePanelLevel = .peek
-    @State private var selectedItem: PhotosPickerItem?
 
     private var hasVisibleMesh: Bool {
         appModel.generationHistory.contains { $0.latestMesh != nil }
@@ -71,7 +68,6 @@ struct IPhoneContentView: View {
                 IPhoneCreatePanel(
                     appModel: model,
                     level: $panelLevel,
-                    selectedItem: $selectedItem,
                     onGenerate: { viewModel.generateMesh(appModel: model) },
                     onGenerateSet: { viewModel.generateMeshSet(appModel: model) }
                 )
@@ -103,9 +99,6 @@ struct IPhoneContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
-        .onChange(of: selectedItem) { _, newItem in
-            loadPickedImage(newItem)
-        }
         .onChange(of: model.isGenerating) { _, generating in
             if generating {
                 panelLevel = .peek
@@ -125,30 +118,6 @@ struct IPhoneContentView: View {
                     panelLevel = panelLevel.collapsed
                 }
             }
-    }
-
-    private func loadPickedImage(_ newItem: PhotosPickerItem?) {
-        guard let newItem else { return }
-        appModel.isProcessingImage = true
-        Task {
-            if let data = try? await newItem.loadTransferable(type: Data.self),  // try?: pick failure keeps current image and resets isProcessing below; nothing to surface
-               let rawImage = UIImage(data: data) {
-                var finalImg = rawImage
-                if let cgImage = rawImage.cgImage {
-                    do {
-                        if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
-                            finalImg = UIImage(cgImage: stripped)
-                        }
-                    } catch {
-                        Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-                appModel.inputImage = finalImg
-                appModel.isProcessingImage = false
-            } else {
-                appModel.isProcessingImage = false
-            }
-        }
     }
 }
 
@@ -240,7 +209,6 @@ private struct IPhoneEmptyCanvasHint: View {
 private struct IPhoneCreatePanel: View {
     @Bindable var appModel: AppModel
     @Binding var level: PhonePanelLevel
-    @Binding var selectedItem: PhotosPickerItem?
     let onGenerate: () -> Void
     var onGenerateSet: () -> Void = {}
 
@@ -497,17 +465,12 @@ private struct IPhoneCreatePanel: View {
                     .frame(width: 36, height: 36)
             }
 
-            PhotosPicker(selection: $selectedItem, matching: .images) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .disabled(appModel.isGenerating || appModel.isProcessingImage)
+            PhotoImportControls(appModel: appModel, title: title)
 
-            if appModel.inputImage != nil && !appModel.isGenerating {
+            if appModel.inputImage != nil && !appModel.isGenerating && !appModel.isProcessingImage {
                 Button {
                     appModel.inputImage = nil
-                    selectedItem = nil
+                    appModel.originalInputImage = nil
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.body)

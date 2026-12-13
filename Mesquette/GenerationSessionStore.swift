@@ -96,6 +96,9 @@ actor GenerationSessionStore {
     static let shared = GenerationSessionStore()
 
     private let session = MLX3DSession()
+    #if os(iOS)
+    private var cachedTripoURL: URL?
+    #endif
     private var shapELoadTask: Task<Void, Error>?
     private var shapELoadEpoch: UInt64 = 0
     private var shapEBundle: (bundle: URL, bpe: URL)?
@@ -201,6 +204,13 @@ actor GenerationSessionStore {
         Self.applyDeviceCachePolicy()
         let sink = makeDownloadProgressSink()
         let resolved = try await resolveShapEBundle(progress: sink)
+        #if os(iOS)
+        if let url = cachedTripoURL {
+            cachedTripoURL = nil
+            await session.evict(.tripoSR(weightsURL: url))
+            MLX.Memory.clearCache()
+        }
+        #endif
         try await session.load(.shapE(modelBundleURL: resolved.bundle, bpeVocabularyURL: resolved.bpe))
     }
 
@@ -306,6 +316,17 @@ actor GenerationSessionStore {
     ) async throws -> MeshResult {
         await MLXForegroundGPU.prepare()
         let weightsURL = try await HFBundleDownloader.resolveTripoSRWeights()
+        #if os(iOS)
+        // Let a launch preload finish before evicting its ready entry. A failed
+        // Shap-E preload does not prevent an independent TripoSR request.
+        _ = await shapELoadTask?.result
+        try Task.checkCancellation()
+        if let resolved = shapEBundle, cachedTripoURL == nil {
+            await session.evict(.shapE(modelBundleURL: resolved.bundle, bpeVocabularyURL: resolved.bpe))
+            MLX.Memory.clearCache()
+        }
+        cachedTripoURL = weightsURL
+        #endif
         var options = ImageToMeshOptions()
         options.gridSize = 256  // previous facade default; package default is 128
         options.useMetalMarchingCubes = useMetalMarchingCubes

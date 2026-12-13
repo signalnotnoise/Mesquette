@@ -3,8 +3,6 @@
 
 #if os(iOS)
 import SwiftUI
-import PhotosUI
-import os
 
 /// Right-hand chat panel for iPad: history of prompts + parameter controls + input bar.
 struct IPadChatPanelView: View {
@@ -13,7 +11,6 @@ struct IPadChatPanelView: View {
     var onGenerateSet: (() -> Void)? = nil
 
     @State private var showParameters = false
-    @State private var selectedItem: PhotosPickerItem? = nil
 
     private var photoPickerTitle: String {
         appModel.inputImage == nil ? "Choose a photo" : "Change photo"
@@ -163,12 +160,7 @@ struct IPadChatPanelView: View {
                                 .frame(width: 36, height: 36)
                         }
 
-                        PhotosPicker(selection: $selectedItem, matching: .images) {
-                            Text(title)
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .disabled(appModel.isGenerating || appModel.isProcessingImage)
+                        PhotoImportControls(appModel: appModel, title: title)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -188,7 +180,7 @@ struct IPadChatPanelView: View {
                 } else {
                     let isInputValid = !appModel.isDirectorBusy && (appModel.inputMode == .text ? !appModel.prompt.trimmingCharacters(
                         in: .whitespacesAndNewlines
-                    ).isEmpty : appModel.inputImage != nil)
+                    ).isEmpty : appModel.inputImage != nil && !appModel.isProcessingImage)
                     Button(action: onGenerate) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 36))
@@ -205,35 +197,6 @@ struct IPadChatPanelView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .background(.background.secondary)
-        }
-        .onChange(of: selectedItem) { _, newItem in
-            guard let newItem else { return }
-            appModel.isProcessingImage = true
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self),  // try?: pick failure keeps current image and resets isProcessing below; nothing to surface
-                   let rawImage = UIImage(data: data) {
-                    var finalImg = rawImage
-                    if let cgImage = rawImage.cgImage {
-                        do {
-                            if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
-                                finalImg = UIImage(cgImage: stripped)
-                            } else {
-                                Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Vision succeeded but returned nil mask.")
-                            }
-                        } catch {
-                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
-                        }
-                    }
-                    await MainActor.run {
-                        appModel.inputImage = finalImg
-                        appModel.isProcessingImage = false
-                    }
-                } else {
-                    await MainActor.run {
-                        appModel.isProcessingImage = false
-                    }
-                }
-            }
         }
     }
 }
