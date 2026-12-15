@@ -73,11 +73,15 @@ class AppModel {
     var numInferenceSteps: Int  = QualityPreset.standard.numInferenceSteps
     var gridSize: Int           = QualityPreset.standard.gridSize
     
-#if os(macOS)
-    var queryBatchSize: Int     = 4096
+    // Larger queries for testing chunked Shap-E coordinates on Mac.
+#if os(macOS) && DEBUG
+    private static let defaultQueryBatchSize = 16_384
+#elseif os(macOS)
+    private static let defaultQueryBatchSize = 4_096
 #else
-    var queryBatchSize: Int     = 1024
+    private static let defaultQueryBatchSize = 1_024
 #endif
+    var queryBatchSize = AppModel.defaultQueryBatchSize
     /// Fixed seed for reproducibility. Use the Random control to vary.
     var seed: Int               = 0
     /// Metal marching cubes for the **final** mesh extract.
@@ -331,11 +335,7 @@ class AppModel {
         applyQualityPreset(.standard)
         batchSize = 1
         guidanceScale = inputMode == .image ? 3.0 : 15.0
-#if os(macOS)
-        queryBatchSize = 4096
-#else
-        queryBatchSize = 1024
-#endif
+        queryBatchSize = Self.defaultQueryBatchSize
         seed = 0
     }
 

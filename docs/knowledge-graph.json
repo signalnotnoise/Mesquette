@@ -32,7 +32,7 @@
     { "id": "triposr-image-only", "text": "TripoSR is image-to-3D only. Picker forces image mode; text, Compile, and pin scenes always run on Shap-E." }
   ],
   "nodes": [
-    { "id": "AppModel", "type": "state", "path": "Mesquette/AppModel.swift", "summary": "Shared app state: prompt, pins, generationDict, extras budget, pinPlanNote." },
+    { "id": "AppModel", "type": "state", "path": "Mesquette/AppModel.swift", "summary": "Shared app state: prompt, pins, generationDict, extras budget, pinPlanNote. Shap-E query size defaults and resets to 16384 on Mac Debug, 4096 on Mac Release and 1024 elsewhere." },
     { "id": "ContentViewModel", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel.swift", "summary": "generateAtPins, generateMesh, generateMeshSet, retryPin, Shap-E jobs." },
     { "id": "ContentViewModelPlanning", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Planning.swift", "summary": "Extension: tag/extras planning with hard timeouts degrading to code cast." },
     { "id": "ContentViewModelProgress", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Progress.swift", "summary": "Extension: monotonic phase-weighted progress mapping." },

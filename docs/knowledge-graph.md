@@ -49,7 +49,7 @@ On-device **3D ideation shell**: user describes a scene (or drops a photo) → A
 
 ```
 Mesquette/                 Swift app (Mesquette)
-  AppModel.swift               Shared state
+  AppModel.swift               Shared state and Shap-E query defaults (Mac Debug 16,384, Mac Release 4,096, other platforms 1,024)
   ContentViewViewModel.swift   Generate / pin plan / Shap-E jobs
   Director/                    Foundation Models + pin assignment + layout
   macOS/                       Primary viewport (SceneKit + StudioCamera)
