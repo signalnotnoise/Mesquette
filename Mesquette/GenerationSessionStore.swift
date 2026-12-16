@@ -16,6 +16,22 @@ import ShapERuntime
 import UIKit
 #endif
 
+extension TripoSettings {
+    nonisolated var meshOptions: ImageToMeshOptions {
+        ImageToMeshOptions(
+            gridSize: gridSize,
+            threshold: Float(threshold),
+            queryBatchSize: queryBatchSize,
+            imageSide: imageSide,
+            background: Float(backgroundPercent) / 100,
+            useMetalMarchingCubes: usesGPU,
+            resizeMode: .aspectFit,
+            applyForegroundCutout: false,
+            foregroundRatio: CGFloat(foregroundPercent) / 100
+        )
+    }
+}
+
 nonisolated enum GenerationLoadError: Error, LocalizedError, Sendable {
     case bundleNotFound
     case unavailableInPreviews
@@ -293,7 +309,7 @@ actor GenerationSessionStore {
         options.seed = seed
         options.useMetalMarchingCubes = useMetalMarchingCubes
         options.progressInterval = progressInterval
-        // Pickers already applied the white composite; don't apply it twice.
+        // The picker supplies the selected original or white composite.
         options.applyWhiteBackgroundRemoval = false
         let meshes = try await session.imageToMeshShapE(
             cgImage: cgImage,
@@ -311,7 +327,7 @@ actor GenerationSessionStore {
     /// foreground cutout (the caller owns that policy, as before).
     func tripoMesh(
         cgImage: CGImage,
-        useMetalMarchingCubes: Bool,
+        settings: TripoSettings,
         progress: (@Sendable (String, Int, Int, [MeshResult]?) -> Void)?
     ) async throws -> MeshResult {
         await MLXForegroundGPU.prepare()
@@ -327,11 +343,7 @@ actor GenerationSessionStore {
         }
         cachedTripoURL = weightsURL
         #endif
-        var options = ImageToMeshOptions()
-        options.gridSize = 256  // previous facade default; package default is 128
-        options.useMetalMarchingCubes = useMetalMarchingCubes
-        options.applyForegroundCutout = false
-        options.resizeMode = .stretch  // previous facade stretched to square
+        let options = settings.meshOptions
         let mesh = try await session.imageToMesh(
             cgImage: cgImage,
             weightsURL: weightsURL,

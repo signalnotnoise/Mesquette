@@ -1,7 +1,61 @@
 import XCTest
+import ShapERuntime
+import ModelIO
+import RealityKit
 @testable import Mesquette
 
 final class MeshExporterTests: XCTestCase {
+
+    @MainActor
+    func testUSDZExport() async throws {
+        let positions: [Float] = [0,0,0, 1,0,0, 0,1,0]
+        let faces: [Int32] = [0,1,2]
+        let colors: [Float] = [1,0,0,1, 0,1,0,1, 0,0,1,1]
+        let mesh = try MeshResult(
+            vertices: RuntimeTensor(name: "v", shape: [3, 3], dataType: .float32,
+                                    data: positions.withUnsafeBytes { Data($0) }),
+            faces: RuntimeTensor(name: "f", shape: [1, 3], dataType: .int32,
+                                 data: faces.withUnsafeBytes { Data($0) }),
+            vertexChannels: ["RGBA": RuntimeTensor(name: "RGBA", shape: [3, 4], dataType: .float32,
+                                                    data: colors.withUnsafeBytes { Data($0) })],
+            bbox: BoundingBox(minCorner: [0,0,0], maxCorner: [1,1,0]),
+            timings: [:],
+            artifactInfo: ArtifactVersionInfo(artifactVersion: 0, manifestPath: "test")
+        )
+        let dir = try MeshExporter.exportsDirectory().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("triangle.usdz")
+        try await Task.detached { try MeshExporter.export(mesh, to: url) }.value
+        let data = try Data(contentsOf: url)
+        XCTAssertTrue(data.starts(with: [0x50, 0x4b, 0x03, 0x04]))
+        XCTAssertEqual(data.range(of: Data("#usda".utf8))?.lowerBound, 64)
+        let layer = try XCTUnwrap(data.range(of: Data("PXR-USDC".utf8)))
+        XCTAssertEqual(layer.lowerBound % 64, 0)
+        let attachment = XCTAttachment(contentsOfFile: url)
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let png = try XCTUnwrap(data.range(of: Data([137, 80, 78, 71, 13, 10, 26, 10])))
+        XCTAssertEqual(png.lowerBound % 64, 0)
+        let entity = try await Entity(contentsOf: url)
+        func firstModel(in node: Entity) -> ModelComponent? {
+            if let model = node.components[ModelComponent.self] { return model }
+            for child in node.children {
+                if let model = firstModel(in: child) { return model }
+            }
+            return nil
+        }
+        let material = try XCTUnwrap(firstModel(in: entity)?.materials.first as? PhysicallyBasedMaterial)
+        XCTAssertNotNil(material.baseColor.texture)
+
+        let asset = MDLAsset(url: url)
+        let meshes = try XCTUnwrap(asset.childObjects(of: MDLMesh.self) as? [MDLMesh])
+        let triangle = try XCTUnwrap(meshes.first)
+        XCTAssertEqual(triangle.vertexCount, 3)
+        XCTAssertEqual((triangle.submeshes?.firstObject as? MDLSubmesh)?.indexCount, 3)
+        XCTAssertNotNil(triangle.vertexAttributeData(forAttributeNamed: MDLVertexAttributeColor))
+        XCTAssertNotNil(triangle.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate))
+    }
 
     func testValidatedFaceIndicesAcceptsInRangeTriangles() throws {
         let indices = try MeshExporter.validatedFaceIndices(

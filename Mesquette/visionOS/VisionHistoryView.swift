@@ -60,7 +60,7 @@ struct VisionHistoryView: View {
                             .foregroundStyle(.secondary)
                     }
                     if let params = record.params {
-                        Text("seed \(params.seed) · grid \(params.gridSize) · \(params.numInferenceSteps) steps")
+                        Text(params.summary)
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }
@@ -96,7 +96,7 @@ struct VisionHistoryView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                .strokeBorder(Color.mqSeparator, lineWidth: 1)
         )
     }
 
@@ -111,8 +111,8 @@ struct VisionHistoryView: View {
     private func statusColor(_ status: GenerationRecord.Status) -> Color {
         switch status {
         case .generating: return .secondary
-        case .completed:  return .green
-        case .failed:     return .red
+        case .completed:  return Color.mqSuccess
+        case .failed:     return Color.mqError
         }
     }
 }

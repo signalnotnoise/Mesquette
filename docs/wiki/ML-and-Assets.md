@@ -60,16 +60,15 @@ upstream runtime behavior belongs to apple-mlx-foundations, not this repo.
   epoch is still current, so retry-after-failure always works and a stale
   failure can't cancel a newer attempt. Successful loads are cached for
   process lifetime (weights are GBs; there is no unload API by design).
-- **Shap-E stays on the direct runtime; TripoSR goes through the facade.**
-  The facade's `generate` lacks guidance/steps/seed/batch/partials that
-  Shap-E UI exposes, so `ContentViewModel` uses `ShapERuntime` directly
-  and `ThreeDGenerationRuntime` only for `.tripoSR`.
-- **Image prep is backend-specific and not interchangeable.**
-  Shap-E: app composites the Vision cutout over **white**, runtime does
-  CLIP `Resize(224)`+center-crop and drops alpha. TripoSR:
-  `foregroundCutout` (transparent, bbox crop, 0.85 square pad — upstream
-  `resize_foreground`) and the runtime composites over gray 128. Feeding
-  either backend the other's preparation produces slabs or washed input.
+- **Shared image controls.** All shells snapshot the selected photo and
+  generation settings before loading through `GenerationSessionStore`.
+  Shap-E uses the white composite by default or the original when removal
+  is off. CLIP resizes and center-crops to 224 px. TripoSR uses the
+  original for an alpha cutout and configurable square padding (85% fill).
+  Mac and iOS fall back to the source on segmentation failure. visionOS
+  reports a failed cutout. The session composites over the selected gray
+  level (50% default) at 256, 384 or 512 px. TripoSR defaults to grid 256³,
+  threshold 25 and query batch 8192. Its reset leaves Shap-E settings intact.
 - **Cache location is `Caches/huggingface`** (materialized snapshot under
   `models/<repoID>`), deliberately purgeable: the OS may evict it, and
   the next launch simply re-downloads. Do not move weights to Documents.

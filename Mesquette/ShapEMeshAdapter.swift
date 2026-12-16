@@ -19,16 +19,17 @@
 //  results match SceneKit’s constant lighting.
 //
 
-#if os(visionOS)
 import Foundation
+import CoreGraphics
+#if os(visionOS)
 import os
 import RealityKit
 import SwiftUI
 import ShapERuntime
 import simd
-import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+#endif
 
 public enum ShapEMeshAdapterError: Error {
     case invalidVertexData
@@ -37,6 +38,7 @@ public enum ShapEMeshAdapterError: Error {
     case capacityExceeded
 }
 
+#if os(visionOS)
 /// Converts a `MeshResult` into RealityKit geometry for visionOS, baking
 /// vertex colors per-triangle into a texture (RealityKit has no vertex-color
 /// channel standard materials will shade). See the file header for details.
@@ -101,14 +103,14 @@ public struct ShapEMeshAdapter {
             return (mesh, nil)
         }
 
-        let baked = try bakeVertexColorsPerTriangle(
+        let baked = try TriangleColorAtlas.bakeVertexColorsPerTriangle(
             positions: geometry.positions,
             indices: geometry.indices,
             colorsRGBA: colors
         )
 
         var textureResource: TextureResource?
-        if let cgImage = makeCGImage(
+        if let cgImage = TriangleColorAtlas.makeCGImage(
             pixels: baked.pixels,
             width: baked.texWidth,
             height: baked.texHeight
@@ -214,9 +216,13 @@ public struct ShapEMeshAdapter {
         }
     }
 
-    // MARK: - Per-triangle colour bake
+}
+#endif
 
-    private struct BakedColourMesh {
+/// Shared by the visionOS renderer and textured USDZ exports.
+nonisolated enum TriangleColorAtlas {
+
+    struct BakedColourMesh {
         var positions: [SIMD3<Float>]
         var indices: [UInt32]
         var uvs: [SIMD2<Float>]
@@ -228,10 +234,11 @@ public struct ShapEMeshAdapter {
 
     /// Expands the mesh and builds a texture where each triangle owns a 2×2
     /// block whose bilinear samples match barycentric vertex-colour mixes.
-    private static func bakeVertexColorsPerTriangle(
+    static func bakeVertexColorsPerTriangle(
         positions: [SIMD3<Float>],
         indices: [UInt32],
-        colorsRGBA: [Float]
+        colorsRGBA: [Float],
+        inset: Float = 0.02
     ) throws -> BakedColourMesh {
         guard indices.count % 3 == 0 else {
             throw ShapEMeshAdapterError.invalidFaceData
@@ -289,7 +296,6 @@ public struct ShapEMeshAdapter {
             // Map the unit square (0,0)-(1,1) onto this 2×2 block with a tiny
             // inset so bilinear samples don't bleed into neighbouring triangles.
             // V is flipped: CGImage y grows down, RealityKit V grows up.
-            let inset: Float = 0.02
             let u0 = (Float(bx) + inset) / texW
             let u1 = (Float(bx + 2) - inset) / texW
             let vTop = 1.0 - (Float(by) + inset) / texH
@@ -345,7 +351,7 @@ public struct ShapEMeshAdapter {
     // MARK: - CGImage helper
 
     /// Builds a CGImage from a flat RGBA8 byte array (sRGB, non-premultiplied).
-    private static func makeCGImage(
+    static func makeCGImage(
         pixels: [UInt8],
         width: Int,
         height: Int
@@ -373,6 +379,9 @@ public struct ShapEMeshAdapter {
         )
     }
 
+}
+#if os(visionOS)
+extension ShapEMeshAdapter {
     // MARK: - LowLevelMesh Support
 
     @MainActor
@@ -419,7 +428,7 @@ public struct ShapEMeshAdapter {
         var textureResource: TextureResource?
 
         if useColors, let colors = geometry.colors {
-            let baked = try bakeVertexColorsPerTriangle(
+            let baked = try TriangleColorAtlas.bakeVertexColorsPerTriangle(
                 positions: geometry.positions,
                 indices: geometry.indices,
                 colorsRGBA: colors
@@ -428,7 +437,7 @@ public struct ShapEMeshAdapter {
             indices = baked.indices
             uvs = baked.uvs
 
-            if let cgImage = makeCGImage(
+            if let cgImage = TriangleColorAtlas.makeCGImage(
                 pixels: baked.pixels,
                 width: baked.texWidth,
                 height: baked.texHeight

@@ -3,6 +3,7 @@
 
 #if os(iOS)
 import SwiftUI
+import MLX3DRuntime
 
 /// Small-screen layout: the 3D canvas is the full screen (Maps / Find My).
 /// Create lives in an in-window bottom panel that hugs the composer at peek, then
@@ -35,6 +36,7 @@ struct IPhoneContentView: View {
                         resetTrigger: resetTrigger,
                         shadingMode: model.shadingMode
                     )
+                    .simultaneousGesture(TapGesture().onEnded { dismissEditingKeyboard() })
                     .ignoresSafeArea()
 
                     if !hasVisibleMesh && !model.isGenerating {
@@ -77,7 +79,7 @@ struct IPhoneContentView: View {
                     isLandscape: verticalSizeClass == .compact
                 ))
                 .frame(maxWidth: .infinity)
-                .background(.regularMaterial)
+                .background(Color.mqSurface)
                 .clipShape(
                     UnevenRoundedRectangle(
                         topLeadingRadius: 24,
@@ -98,7 +100,7 @@ struct IPhoneContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.mqBackground.ignoresSafeArea())
         .onChange(of: model.isGenerating) { _, generating in
             if generating {
                 panelLevel = .peek
@@ -168,10 +170,10 @@ private struct IPhoneEmptyCanvasHint: View {
         VStack(spacing: 14) {
             Image(systemName: "cube.transparent")
                 .font(.system(size: 34, weight: .regular))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
             Text("Your 3D model will appear here")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
             Text("Describe something below, or start from an idea.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -235,8 +237,8 @@ private struct IPhoneCreatePanel: View {
                 if isLarge {
                     historyList
                 } else {
-                    createControls
-                    Spacer(minLength: 0)
+                    ScrollView { createControls }
+                        .scrollDismissesKeyboard(.interactively)
                 }
                 Divider()
             }
@@ -248,12 +250,17 @@ private struct IPhoneCreatePanel: View {
                 level = .create
             }
         }
+        .onChange(of: level) { _, newLevel in
+            if newLevel == .peek { isPromptFocused = false }
+        }
         .sheet(isPresented: $showParameters) {
             NavigationStack {
                 ScrollView {
                     IOSParameterControlsView(appModel: appModel)
                         .padding(16)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .keyboardDismissalToolbar()
                 .navigationTitle("Parameters")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -279,7 +286,7 @@ private struct IPhoneCreatePanel: View {
                      ? "Previous generations"
                      : "Text or photo → 3D model")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
             }
             Spacer()
             if !isLarge {
@@ -294,6 +301,7 @@ private struct IPhoneCreatePanel: View {
                 .accessibilityLabel("History")
             }
             Button {
+                isPromptFocused = false
                 showParameters = true
             } label: {
                 Image(systemName: "slider.horizontal.3")
@@ -322,23 +330,31 @@ private struct IPhoneCreatePanel: View {
             .disabled(appModel.isGenerating)
             .accessibilityLabel("Input mode")
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Quality")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text(appModel.qualityPreset.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Picker("Quality", selection: $appModel.qualityPreset) {
-                    ForEach(QualityPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
+            if appModel.inputMode == .image {
+                PhotoModelPicker(appModel: appModel)
+            }
+
+            if appModel.generationModel == .shapE {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Quality")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(appModel.qualityPreset.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Color.mqTextSecondary)
+                            .lineLimit(1)
                     }
+                    Picker("Quality", selection: $appModel.qualityPreset) {
+                        ForEach(QualityPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(appModel.isGenerating)
                 }
-                .pickerStyle(.segmented)
-                .disabled(appModel.isGenerating)
+            } else {
+                Text(appModel.imageSettingsSummary).font(.caption.monospacedDigit())
             }
 
             if appModel.inputMode == .text {
@@ -397,6 +413,13 @@ private struct IPhoneCreatePanel: View {
                 Label("Photo to 3D", systemImage: "photo")
                     .tag(AppModel.InputMode.image)
             }
+            if appModel.inputMode == .image {
+                Picker("Image model", selection: $appModel.generationModel) {
+                    Text("Shap-E").tag(MLX3DBackend.shapE)
+                    Text("TripoSR").tag(MLX3DBackend.tripoSR)
+                }
+                Button("Image settings") { showParameters = true }
+            }
         } label: {
             Image(systemName: appModel.inputMode == .text
                   ? "text.alignleft"
@@ -453,7 +476,7 @@ private struct IPhoneCreatePanel: View {
     private var imagePicker: some View {
         let title = photoPickerTitle
         return HStack(spacing: 10) {
-            if let img = appModel.inputImage {
+            if let img = appModel.selectedImage {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -518,7 +541,7 @@ private struct IPhoneCreatePanel: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if appModel.generationHistory.isEmpty {
                         Text("Generate a model and it will show up here.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.mqTextSecondary)
                             .font(.callout)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)

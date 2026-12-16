@@ -138,9 +138,7 @@ struct Mac3DPreviewView: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
 
     private var bgColor: NSColor {
-        colorScheme == .dark
-            ? NSColor(calibratedWhite: 0.08, alpha: 1)
-            : NSColor(calibratedWhite: 0.92, alpha: 1)
+        colorScheme.studioColor(.mqViewport)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -177,6 +175,7 @@ struct Mac3DPreviewView: NSViewRepresentable {
     /// logs layoutSubtreeIfNeeded recursion if they do.
     func applyScene(to view: SCNView, coordinator: Coordinator) {
         view.backgroundColor = bgColor
+        view.scene?.rootNode.childNode(withName: "studio-floor", recursively: false)?.geometry?.firstMaterial?.diffuse.contents = bgColor
         if let studio = view as? StudioSCNView {
             studio.cameraInput = coordinator
             studio.blockCameraDrag = isLocked || coordinator.draggedPinID != nil
@@ -332,9 +331,9 @@ struct Mac3DPreviewView: NSViewRepresentable {
             if pin.id == dragging { continue }
             let fill = pinFill(pin)
             if let existing = existingByPinID[pin.id] {
-                Self.applyPinPose(existing, pin: pin, index: i, fill: fill)
+                applyPinPose(existing, pin: pin, index: i, fill: fill)
             } else {
-                group.addChildNode(Self.makePinMarker(pin, index: i, fill: fill))
+                group.addChildNode(makePinMarker(pin, index: i, fill: fill))
             }
         }
     }
@@ -352,16 +351,16 @@ struct Mac3DPreviewView: NSViewRepresentable {
         }
     }
 
-    private static func pinColor(_ fill: PinFillState) -> NSColor {
+    private func pinColor(_ fill: PinFillState) -> NSColor {
         switch fill {
-        case .empty: return .systemOrange
-        case .busy: return .systemYellow
-        case .filled: return .systemTeal
+        case .empty: return .mqAccentSecondary
+        case .busy: return .mqWarning
+        case .filled: return .mqAccentSecondary
         }
     }
 
-    private static func makePinMarker(_ pin: PlacementPin, index: Int, fill: PinFillState) -> SCNNode {
-        let color = pinColor(fill)
+    private func makePinMarker(_ pin: PlacementPin, index: Int, fill: PinFillState) -> SCNNode {
+        let color = colorScheme.studioColor(pinColor(fill))
         let stem = SCNCylinder(radius: 0.012, height: 0.08)
         stem.firstMaterial = {
             let m = SCNMaterial()
@@ -391,7 +390,7 @@ struct Mac3DPreviewView: NSViewRepresentable {
         label.flatness = 0.2
         label.firstMaterial = {
             let m = SCNMaterial()
-            m.diffuse.contents = NSColor.white
+            m.diffuse.contents = NSColor.mqTextPrimary
             m.lightingModel = .constant
             return m
         }()
@@ -406,19 +405,22 @@ struct Mac3DPreviewView: NSViewRepresentable {
         return root
     }
 
-    private static func applyPinPose(_ node: SCNNode, pin: PlacementPin, index: Int, fill: PinFillState) {
+    private func applyPinPose(_ node: SCNNode, pin: PlacementPin, index: Int, fill: PinFillState) {
         node.position = SCNVector3(CGFloat(pin.x), CGFloat(pin.y), CGFloat(pin.z))
         if let labelNode = node.childNode(withName: "placement-pin-label", recursively: false),
            let textGeom = labelNode.geometry as? SCNText {
-            let label = "\(index + 1)"
+            let suffix = fill == .busy ? "…" : (fill == .filled ? " ✓" : "")
+            let label = "\(index + 1)\(suffix)"
             if textGeom.string as? String != label {
                 textGeom.string = label
             }
         }
+        let appearanceKey = "\(fill.rawValue)-\(colorScheme == .dark)"
         let lastFill = node.value(forKey: "pinFill") as? String
-        if lastFill != fill.rawValue {
-            node.setValue(fill.rawValue, forKey: "pinFill")
-            let color = pinColor(fill)
+        if lastFill != appearanceKey {
+            node.setValue(appearanceKey, forKey: "pinFill")
+            node.childNode(withName: "placement-pin-label", recursively: false)?.geometry?.firstMaterial?.diffuse.contents = colorScheme.studioColor(.mqTextPrimary)
+            let color = colorScheme.studioColor(pinColor(fill))
             for child in node.childNodes where child.name != "pin-plumb" && child.name != "placement-pin-label" {
                 child.geometry?.firstMaterial?.diffuse.contents = color
             }
@@ -426,14 +428,14 @@ struct Mac3DPreviewView: NSViewRepresentable {
         guard let plumb = node.childNode(withName: "pin-plumb", recursively: false) else { return }
         let height = pin.y
         let last = plumb.value(forKey: "plumbHeight") as? CGFloat
-        if last == CGFloat(height) { return }
+        if last == CGFloat(height), lastFill == appearanceKey { return }
         plumb.setValue(CGFloat(height), forKey: "plumbHeight")
         plumb.childNodes.forEach { $0.removeFromParentNode() }
         guard height > 0.04 else { return }
         let line = SCNCylinder(radius: 0.004, height: CGFloat(height))
         line.firstMaterial = {
             let m = SCNMaterial()
-            m.diffuse.contents = NSColor.systemOrange.withAlphaComponent(0.45)
+            m.diffuse.contents = colorScheme.studioColor(.mqAccentSecondary).withAlphaComponent(0.45)
             m.lightingModel = .constant
             return m
         }()

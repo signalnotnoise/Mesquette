@@ -22,7 +22,7 @@ struct DirectorResultCard: View {
     private func errorRow(_ error: String) -> some View {
         Text(error)
             .font(.caption)
-            .foregroundStyle(.red)
+            .foregroundStyle(Color.mqError)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -117,6 +117,8 @@ struct DirectorResultCard: View {
                 onGenerateSet()
             }
             .buttonStyle(.borderedProminent)
+            .tint(.mqAccent)
+            .foregroundStyle(Color.mqOnAccent)
             .controlSize(.small)
             .disabled(appModel.isDirectorBusy || (appModel.lastCompilation?.parts.count ?? 0) < 2)
         }

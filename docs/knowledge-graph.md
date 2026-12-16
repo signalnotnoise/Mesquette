@@ -22,6 +22,8 @@ On-device **3D ideation shell**: user describes a scene (or drops a photo) → A
 | Shap-E | Geometry + vertex colors | Scene layout |
 | Viewport | Camera, drag, pin clicks | Generation |
 
+Mac, iPhone, iPad and visionOS share image settings for Shap-E and image-only TripoSR. TripoSR uses the original photo for foreground preparation and produces one history record, regardless of the Shap-E batch preset.
+
 **Mac is the primary UI.** iPad / iPhone / visionOS share `AppModel` + `ContentViewModel`.
 
 ---
@@ -41,7 +43,7 @@ On-device **3D ideation shell**: user describes a scene (or drops a photo) → A
 11. **No agent loop until-complete.** No LLM vision-evaluate of meshes. One Shap-E run per job; skip or fail visibly.
 12. **Failed Shap-E loads must retry.** Do not cache a thrown `loadTask`.
 13. **Pin ownership is two-sided.** Unbind only if that pin still belongs to the record being removed.
-14. **TripoSR is image-only.** The model picker forces image input; text prompts, Compile, and pin scenes always run on Shap-E. TripoSR single-image generation goes through `MLX3DSession` (mlx-3d-runtime-swift) and must be fed `ImageBackgroundRemoval.foregroundCutout` (alpha crop + 0.85 square pad) — never the white Shap-E composite, which TripoSR meshes as a slab. Vision masks are Float32 (`L00f`) on current OSes.
+14. **TripoSR is image-only.** The model picker forces image input; text prompts, Compile, and pin scenes always run on Shap-E. TripoSR single-image generation goes through `MLX3DSession` (mlx-3d-runtime-swift) and must be fed `ImageBackgroundRemoval.foregroundCutout` (alpha crop + adjustable square padding, 85% fill by default) — never the white Shap-E composite, which TripoSR meshes as a slab. Vision masks are Float32 (`L00f`) on current OSes.
 
 ---
 
@@ -108,15 +110,21 @@ flowchart LR
 
   Mac --> AM
   iOS --> AM
-  SinglePhotoPicker --> PhotoImportControls
-  Files --> PhotoImportControls
-  PhotoImportControls -->|original and preview| AM
   vis --> AM
   Mac --> VM
   VM --> AM
   VM --> DC
   VM --> DS
   VM --> Store
+  PhotoModelPicker --> AM
+  SinglePhotoPicker --> PhotoImportControls
+  Files --> PhotoImportControls
+  PhotoImportControls -->|original and preview| AM
+  ImageModelControls --> AM
+  AM -->|snapshot| TripoSettings
+  TripoSettings --> Store
+  Store --> TripoSR
+  TripoSR --> Rec
   DC --> Tag
   DC --> Def
   DC --> DS
@@ -132,6 +140,10 @@ flowchart LR
 ```
 
 ---
+
+### Image generation
+
+`ImageModelControls` edits the selected backend. Shap-E uses the original or white composite and its fixed 224 px center crop. TripoSR starts from the original, applies foreground fill, then uses the selected input size, gray level and density threshold. Defaults are 85% fill, 512 px, 50% gray, threshold 25 and grid 256³. Both expose mesh grid, query batch and final GPU extraction. Generate snapshots the photo and settings before loading. Only Shap-E exposes diffusion, seed, variations and partials.
 
 ## 5. Generate-at-pins flow (live path)
 
@@ -230,7 +242,7 @@ Do not silently treat this as the pin path. Rewriting only `DirectorSystemPrompt
 | Load | `GenerationSessionStore` actor over `MLX3DSession`. iOS evicts the previous backend on Shap-E/TripoSR switches. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
 | GPU | `MLXForegroundGPU` binds Metal on main after the app is active |
 | Preview | `RuntimeLaunchContext.isXcodePreview` skips MLX (PreviewShell abort) |
-| Export | USDZ as-is. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
+| Export | USDZ packages a meter-based USDA root and binary USD mesh with 64-byte alignment. Colored meshes also bind a PNG diffuse texture via `TriangleColorAtlas`. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
 | Indices | `MeshExporter.validatedFaceIndices` shared with `ShapEMeshAdapter` (visionOS). No trapping `UInt32(v)` |
 | Logging | `os.Logger` only (categories: `place`, `image`, `generate`, `mesh-adapter`, `immersive`); no `print` in app sources, prompt fragments `.private` |
 
@@ -252,7 +264,7 @@ Table axes: **+X right, +Z toward the user**, Y up. Pin Y is height above the ta
 
 ## 11. Tests and how to verify
 
-Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'` (109 tests). visionOS build-for-testing also compiles. **Verified compile path:**
+Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'` (112 tests). visionOS build-for-testing also compiles. **Verified compile path:**
 
 ```
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
@@ -262,12 +274,12 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 | Test file | Covers |
 |---|---|
 | `PinFillTests` | Bind/unbind, Yorkshire cast, 6 vs 21 leftover, identity, lantern height, amber bottle, pinIndex extras, extras slider max 15 |
-| `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model picker forces image for TripoSR |
+| `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model switching, original photo selection, parameter snapshots, runtime options and independent resets |
 | `ImageBackgroundRemovalTests` | TripoSR foreground prep: alpha bounds, square-canvas 0.85 ratio |
 | `DirectorLayoutEngineTests` | `packRecords` by pinID, locked pins, fills expand (non-pin path only) |
 | `DirectorSessionTests` | stamp does not leak scale/material onto unmatched prompts |
 | `DirectorSplitPolicyTests` | prompts: no posing, height split, fills never grow on pins |
-| `MeshExporterTests` | face index validation, OBJ+MTL ZIP |
+| `MeshExporterTests` | face index validation, OBJ+MTL ZIP, colored USDZ round trip |
 | `StudioCameraTests` | orbit pitch, walk |
 | `DirectorCompiledPromptTests` | normalize, drop cobbles, 6-cap |
 
@@ -284,7 +296,7 @@ Do **not** add mesh-quality CI. Planner fixtures (titles, pinIDs, prompts) only.
 | Second FM “repair” of bad extras | Skip the pin; show `pinPlanNote` |
 | LLM rest pose / sit | Deleted `MeshSitter` |
 | Arcball camera | Custom tumble + walk |
-| Hunyuan3D / swap CLIP embeddings | Stay on text300m; TripoSR exists in foundations, not wired |
+| Hunyuan3D / swap CLIP embeddings | Stay on text300m; TripoSR supports photos only |
 | Image Playground as silent Apple image gen | User sheet on OS 27; `ImageCreator` is dead |
 | Phrase-existence tests as prompt quality | Fixtures for duplicate cars, grounded lantern, amber bottle, 21 pins |
 
@@ -294,6 +306,7 @@ Do **not** add mesh-quality CI. Planner fixtures (titles, pinIDs, prompts) only.
 
 ```
 AppModel.swift
+Theme.swift (native appearance resolution), SplashView.swift (bounded point-cloud M, static for Reduce Motion; shared load or Skip dismisses immediately)
 ContentViewViewModel.swift (+Planning/+Progress/+Pins/+Set extensions)
 Director/DirectorStaging.swift
 Director/DirectorClient.swift
@@ -305,9 +318,14 @@ Director/PinAssignment.swift
 Director/PlacementPin.swift
 GenerationRecord.swift
 GenerationSessionStore.swift
-iOS/PhotoImportControls.swift (PhotoImportControls, SinglePhotoPicker)
 MeshExporter.swift
-ShapEMeshAdapter.swift
+ShapEMeshAdapter.swift (includes TriangleColorAtlas)
+Components/ParameterControlsView.swift (ImageModelControls)
+iOS/IPadContentView.swift (IPadContentView) — keyboard Done for prompts and seeds, canvas tap to dismiss
+iOS/IPhoneContentView.swift (IPhoneContentView) — separate keyboard toolbar in Parameters, collapse clears prompt focus
+iOS/IPadChatPanelView.swift (PhotoModelPicker)
+iOS/PhotoImportControls.swift (PhotoImportControls, SinglePhotoPicker)
+GenerationRecord.swift (TripoSettings)
 macOS/MacContentView.swift
 macOS/MacChatPanelView.swift
 macOS/Mac3DPreviewView.swift

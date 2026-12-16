@@ -72,7 +72,7 @@ struct MacContentView: View {
                     appModel: model,
                     isHistoryVisible: $isHistoryVisible
                 ) {
-                    if model.usesPlacementPins && model.generationModel == .shapE {
+                    if model.inputMode == .text && model.usesPlacementPins && model.generationModel == .shapE {
                         viewModel.generateAtPins(appModel: model)
                     } else {
                         viewModel.generateMesh(appModel: model)
@@ -90,7 +90,7 @@ struct MacContentView: View {
                 }
                 .frame(minWidth: 320, idealWidth: 380, maxWidth: 420)
                 .clipped()
-                .background(.background)
+                .background(Color.mqSurface)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: isInspectorVisible)
@@ -264,13 +264,13 @@ struct MacContentView: View {
                  ? "Generating… \(Int(appModel.progress * 100))%"
                  : "\(appModel.progressPhaseLabel) · \(Int(appModel.progress * 100))%")
                 .font(.caption)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.mqTextPrimary)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .frame(width: 180, height: 32)
         }
         .padding(12)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.mqElevatedSurface, in: RoundedRectangle(cornerRadius: 10))
         .padding(16)
     }
 }
@@ -307,7 +307,7 @@ private struct ToolbarIconButton: View {
                     if let badge, badge > 0 {
                         Text(badge > 9 ? "9+" : "\(badge)")
                             .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.mqOnAccent)
                             .padding(.horizontal, 3)
                             .frame(minWidth: 14, minHeight: 14)
                             .background(Color.accentColor, in: Capsule())

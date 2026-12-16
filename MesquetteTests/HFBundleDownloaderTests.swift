@@ -99,6 +99,64 @@ final class ModelSelectionTests: XCTestCase {
         XCTAssertTrue([MLX3DBackend.shapE, .tripoSR].contains(app.generationModel))
     }
 
+    func testImageSettingsSnapshotAndResetAreModelSpecific() throws {
+        let app = AppModel()
+        let previous = app.generationModel
+        defer { app.generationModel = previous }
+        app.generationModel = .shapE
+        app.inputMode = .image
+        app.gridSize = 128
+        app.batchSize = 4
+        app.removeImageBackground = false
+        app.enableLivePartials = true
+        app.generationModel = .tripoSR
+        app.tripoSettings = TripoSettings(
+            gridSize: 192, imageSide: 384, foregroundPercent: 70,
+            backgroundPercent: 40, threshold: 18, queryBatchSize: 2048, usesGPU: false
+        )
+        let snapshot = app.currentParamsSnapshot()
+        app.resetGenerationParameters()
+        XCTAssertEqual(app.tripoSettings, TripoSettings())
+        XCTAssertEqual(snapshot.gridSize, 192)
+        XCTAssertEqual(snapshot.batchSize, 1)
+        XCTAssertFalse(snapshot.enableLivePartials)
+        XCTAssertNil(snapshot.removeImageBackground)
+        let options = try XCTUnwrap(snapshot.tripoSettings).meshOptions
+        XCTAssertEqual(options.gridSize, 192)
+        XCTAssertEqual(options.imageSide, 384)
+        XCTAssertEqual(options.foregroundRatio, 0.70, accuracy: 0.001)
+        XCTAssertEqual(options.background, 0.40, accuracy: 0.001)
+        XCTAssertEqual(options.threshold, 18)
+        XCTAssertEqual(options.queryBatchSize, 2048)
+        XCTAssertFalse(options.useMetalMarchingCubes)
+        XCTAssertFalse(options.applyForegroundCutout)
+        app.generationModel = .shapE
+        let shapE = app.currentParamsSnapshot()
+        XCTAssertNil(shapE.tripoSettings)
+        XCTAssertEqual(shapE.gridSize, 128)
+        XCTAssertEqual(shapE.batchSize, 4)
+        XCTAssertEqual(shapE.removeImageBackground, false)
+        XCTAssertTrue(shapE.enableLivePartials)
+    }
+
+    func testPhotoSelectionAndTextRouting() {
+        let app = AppModel()
+        let previous = app.generationModel
+        defer { app.generationModel = previous }
+        app.originalInputImage = AppModel.InputImage()
+        app.inputImage = AppModel.InputImage()
+        app.generationModel = .tripoSR
+        XCTAssertTrue(app.selectedImage === app.originalInputImage)
+        app.generationModel = .shapE
+        XCTAssertTrue(app.selectedImage === app.inputImage)
+        app.removeImageBackground = false
+        XCTAssertTrue(app.selectedImage === app.originalInputImage)
+        app.generationModel = .tripoSR
+        app.inputMode = .text
+        XCTAssertEqual(app.generationModel, .shapE)
+        XCTAssertNil(app.currentParamsSnapshot().tripoSettings)
+    }
+
     func testSelectingTripoSRForcesImageMode() {
         let app = AppModel()
         app.generationModel = .shapE

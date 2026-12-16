@@ -57,13 +57,13 @@ enum QualityPreset: String, CaseIterable, Identifiable, Sendable {
 
     /// Live partial mesh extraction during sampling. Off for all presets by default
     /// (partials stack MLX + marching cubes + RealityKit and cause GPU hangs).
-    var enableLivePartials: Bool { false }
+    var enableLivePartials: Bool { true }
 
     /// Metal marching cubes for the **final** extract only. Partials always use CPU
     /// when enabled, to reduce multi-queue contention.
     var usesGPUForFinalExtract: Bool {
         switch self {
-        case .preview:  return false
+        case .preview:  return true
         case .standard: return true
         case .high:     return true
         }

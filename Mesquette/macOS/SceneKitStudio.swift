@@ -84,11 +84,12 @@ enum SceneKitStudio {
         let floor = SCNPlane(width: 12, height: 12)
         let floorMat = SCNMaterial()
 #if os(macOS)
-        floorMat.diffuse.contents = NSColor(white: 0.28, alpha: 1)
+        floorMat.diffuse.contents = NSColor.mqViewport
 #else
-        floorMat.diffuse.contents = UIColor(white: 0.28, alpha: 1)
+        floorMat.diffuse.contents = UIColor.mqViewport
 #endif
-        floorMat.lightingModel = .phong
+        floorMat.lightingModel = .lambert
+        floorMat.multiply.contents = CGColor(gray: 0.72, alpha: 1)
         floorMat.isDoubleSided = true
         floor.materials = [floorMat]
         let floorNode = SCNNode(geometry: floor)

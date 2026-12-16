@@ -30,6 +30,10 @@ class AppModel {
     }
     var inputMode: InputMode = .text {
         didSet {
+            // Switching back to text (including history reuse) always selects Shap-E.
+            if inputMode == .text && generationModel == .tripoSR {
+                generationModel = .shapE
+            }
             // Adjust default guidance scale based on the selected mode
             if inputMode == .image && guidanceScale == 15.0 {
                 guidanceScale = 3.0
@@ -40,11 +44,28 @@ class AppModel {
     }
     var prompt: String = ""
 #if os(macOS)
-    var inputImage: NSImage? = nil
+    typealias InputImage = NSImage
 #else
-    var inputImage: UIImage? = nil
-    var originalInputImage: UIImage?
+    typealias InputImage = UIImage
 #endif
+    var inputImage: InputImage?
+    var originalInputImage: InputImage?
+    var removeImageBackground = true
+    var tripoSettings = TripoSettings()
+
+    var imageSettingsSummary: String {
+        if generationModel == .tripoSR {
+            return "\(tripoSettings.imageSide) px · \(tripoSettings.foregroundPercent)% fill · \(tripoSettings.gridSize)³ grid"
+        }
+        return "224 px · \(numInferenceSteps) steps · \(gridSize)³ grid"
+    }
+
+    var selectedImage: InputImage? {
+        if generationModel == .tripoSR || !removeImageBackground {
+            return originalInputImage ?? inputImage
+        }
+        return inputImage
+    }
     var isProcessingImage: Bool = false
     var showImagePreview: Bool = false
     var isGenerating: Bool = false
@@ -330,6 +351,11 @@ class AppModel {
     }
 
     func resetGenerationParameters() {
+        if generationModel == .tripoSR {
+            tripoSettings = TripoSettings()
+            return
+        }
+        if inputMode == .image { removeImageBackground = true }
         qualityPreset = .standard
         // Re-apply in case preset was already standard (didSet may not fire).
         applyQualityPreset(.standard)
@@ -341,17 +367,20 @@ class AppModel {
 
     /// Snapshot of params used for a generation (stored on completed records).
     func currentParamsSnapshot() -> GenerationParams {
-        GenerationParams(
+        let tripo = generationModel == .tripoSR ? tripoSettings : nil
+        return GenerationParams(
             qualityPreset: qualityPreset.rawValue,
-            batchSize: batchSize,
+            batchSize: tripo == nil ? batchSize : 1,
             guidanceScale: guidanceScale,
             numInferenceSteps: numInferenceSteps,
-            gridSize: gridSize,
-            queryBatchSize: queryBatchSize,
+            gridSize: tripo?.gridSize ?? gridSize,
+            queryBatchSize: tripo?.queryBatchSize ?? queryBatchSize,
             seed: seed,
-            usesGPU: usesGPU,
-            enableLivePartials: enableLivePartials,
-            inputMode: inputMode == .image ? "image" : "text"
+            usesGPU: tripo?.usesGPU ?? usesGPU,
+            enableLivePartials: tripo == nil && enableLivePartials,
+            inputMode: inputMode == .image ? "image" : "text",
+            tripoSettings: tripo,
+            removeImageBackground: inputMode == .image && tripo == nil ? removeImageBackground : nil
         )
     }
 }

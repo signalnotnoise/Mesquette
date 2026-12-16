@@ -1,12 +1,22 @@
 {
-  "images" : [
+  "images": [
     {
-      "filename" : "Middle.png",
-      "idiom" : "universal"
+      "idiom": "universal",
+      "filename": "Middle.png"
+    },
+    {
+      "idiom": "universal",
+      "filename": "Middle-dark.png",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
-  "info" : {
-    "author" : "xcode",
-    "version" : 1
+  "info": {
+    "author": "xcode",
+    "version": 1
   }
 }

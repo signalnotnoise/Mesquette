@@ -51,9 +51,12 @@ class ContentViewModel {
 
             // Add history records immediately so the chat panel shows them.
             // Each batch item gets a unique seed: base, base+1, … (matches KarrasSampler).
-            let promptText = appModel.inputMode == .image ? "Image to 3D Generation" : appModel.prompt
-            let batchSize = appModel.batchSize
+            let inputMode = appModel.inputMode
+            let sourceImage = appModel.selectedImage
+            let promptText = inputMode == .image ? "Image to 3D Generation" : appModel.prompt
+            let generationModel = appModel.generationModel
             let baseParams = appModel.currentParamsSnapshot()
+            let batchSize = baseParams.batchSize
             let stamp = DirectorSession.stamp(
                 forPrompt: promptText,
                 appModel: appModel,
@@ -97,7 +100,6 @@ class ContentViewModel {
                 // Metal/MLX stream to be created while the app is in the foreground.
                 await GenerationSessionStore.shared.prepareForGPUWork()
                 try Task.checkCancellation()
-                let generationModel = appModel.generationModel
                 // Both backends run through the shared MLX3DSession; Shap-E
                 // must be loaded before its first generate.
                 if generationModel == .shapE {
@@ -105,18 +107,17 @@ class ContentViewModel {
                 }
                 try Task.checkCancellation()
 
-                let prompt         = appModel.prompt
-                let batchSize      = appModel.batchSize
-                let guidanceScale  = Float(appModel.guidanceScale)
-                let inferenceSteps = appModel.numInferenceSteps
-                let gridSize       = appModel.gridSize
-                let queryBatch     = appModel.queryBatchSize
-                let seed           = appModel.seed
-                let useMetalMarchingCubes = appModel.usesGPU
+                let prompt         = promptText
+                let guidanceScale  = Float(baseParams.guidanceScale)
+                let inferenceSteps = baseParams.numInferenceSteps
+                let gridSize       = baseParams.gridSize
+                let queryBatch     = baseParams.queryBatchSize
+                let seed           = baseParams.seed
+                let useMetalMarchingCubes = baseParams.usesGPU
                 // Progress interval for partial mesh extracts. 0 = never extract partials
                 // (still reports sampling step progress without unscaled latents).
-                let progressInterval = appModel.enableLivePartials ? 5 : 0
-                let applyLivePartials = appModel.enableLivePartials
+                let progressInterval = baseParams.enableLivePartials ? 5 : 0
+                let applyLivePartials = baseParams.enableLivePartials
                 let meshResults: [MeshResult]
 
                 // @Sendable so this can cross into MLX `withError` (which is @concurrent).
@@ -168,37 +169,40 @@ class ContentViewModel {
                     }
                 }
 
-                if appModel.inputMode == .image {
+                if inputMode == .image {
                     appModel.progressPhaseLabel = generationModel == .tripoSR
                         ? "Loading TripoSR model…" : "Downloading image model…"
                     if generationModel == .shapE {
                         try await GenerationSessionStore.shared.prepareImageWeights()
                     }
 #if os(macOS)
-                    guard let img = appModel.inputImage, let cgImage = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                        appModel.isGenerating = false
-                        appModel.progressPhaseLabel = ""
-                        updateRecords(in: appModel, ids: recordIDs, status: .failed("No valid image provided"))
-                        return
-                    }
+                    let image = sourceImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 #else
-                    guard let img = appModel.inputImage, let cgImage = img.cgImage else {
+                    let image = sourceImage?.cgImage
+#endif
+                    guard let cgImage = image else {
                         appModel.isGenerating = false
                         appModel.progressPhaseLabel = ""
                         updateRecords(in: appModel, ids: recordIDs, status: .failed("No valid image provided"))
                         return
                     }
-#endif
 
-                    if generationModel == .tripoSR {
+                    if let settings = baseParams.tripoSettings {
                         // TripoSR reconstructs density from the silhouette, so
                         // it needs the upstream contract: alpha cutout cropped
                         // to the foreground (the app's white composite for
                         // Shap-E would be meshed as a white slab).
                         appModel.progressPhaseLabel = "Preparing image…"
+#if os(visionOS)
+                        guard let imageForTripo = try await ImageBackgroundRemoval.foregroundCutout(from: cgImage, ratio: CGFloat(settings.foregroundPercent) / 100) else {
+                            throw NSError(domain: "Mesquette.ImagePreparation", code: 1, userInfo: [
+                                NSLocalizedDescriptionKey: "Couldn’t isolate the object. Try a photo with a simpler background."
+                            ])
+                        }
+#else
                         let preparedImage: CGImage?
                         do {
-                            preparedImage = try await ImageBackgroundRemoval.foregroundCutout(from: cgImage)
+                            preparedImage = try await ImageBackgroundRemoval.foregroundCutout(from: cgImage, ratio: CGFloat(settings.foregroundPercent) / 100)
                             if preparedImage == nil {
                                 Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Foreground cutout returned nil; TripoSR will use the unprepared image")
                             }
@@ -206,10 +210,12 @@ class ContentViewModel {
                             Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Foreground cutout failed, using unprepared image: \(error.localizedDescription, privacy: .public)")
                             preparedImage = nil
                         }
+                        let imageForTripo = preparedImage ?? cgImage
+#endif
                         let tripoMesh = try await withMLXError {
                             try await GenerationSessionStore.shared.tripoMesh(
-                                cgImage: preparedImage ?? cgImage,
-                                useMetalMarchingCubes: useMetalMarchingCubes,
+                                cgImage: imageForTripo,
+                                settings: settings,
                                 progress: progressHandler
                             )
                         }

@@ -48,7 +48,8 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
 - **Export is format-by-extension, data-only** (`MeshExporter.export`):
   `.obj` → OBJ + companion MTL, `.usdz` → ModelIO `MDLAsset`. OBJ colors
   are lossy by design: only the average albedo lands in the MTL `Kd`;
-  USDZ keeps per-vertex RGB via MDL color attribute. Share/save of OBJ
+  USDZ keeps per-vertex RGB via the MDL color attribute and uses
+  `TriangleColorAtlas` to bind a PNG to the preview material for Quick Look. Share/save of OBJ
   must go through `packageWavefrontExport` (store-only ZIP of OBJ+MTL).
 - **Exports use the raw mesh**, not table placement: no pin offset, scale,
   or sit is baked in. Placement lives on the record.
@@ -101,10 +102,9 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
 - `UTType.usdz` must not be redeclared (infinite recursion is documented
   in `MeshExportFormat.contentType`); OBJ has no system type and uses a
   filename-extension fallback.
-- USDZ export depends on ModelIO's USD exporter being registered in the
-  process — true inside the app, false in bare CLI tools
-  (`canExportFileExtension("usdz") == false` there). Don't debug USDZ
-  from a command-line harness.
+- Model I/O can reject direct USDZ export even in the app. Write a
+  temporary binary USD layer and package it uncompressed as `mesh.usdc`
+  behind a Y-up USDA root declaring one meter per mesh unit. Align all payloads to 64 bytes. The final write is atomic.
 - Walk mode keeps the eye when leaving orbit (`adoptView`); top view
   snaps pitch to 86° without moving the pivot. Both are tested —
   changing rig math without updating `StudioCameraTests` will drift.
@@ -115,7 +115,8 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
   frame-centers-pivot, eye-height walk framing (pure math, no GPU).
 - `MeshExporterTests` — index validation matrix (negative/overflow/
   non-triple/past-end) and OBJ+MTL ZIP packaging incl. missing-MTL error.
+  The USDZ test exports and reopens a textured colored triangle.
 - No automated coverage for: SceneKit node sync, the RealityKit bake,
-  immersive staging, shading modes, or USDZ output. Those are verified
+  immersive staging, or shading modes. Those are verified
   manually in-app; macOS build is the only gate that runs today, and the
   unit tests run on macOS (see AGENTS Verify).
