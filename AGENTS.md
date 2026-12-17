@@ -32,6 +32,7 @@ A pre-commit hook runs the same check (`scripts/install-git-hooks.sh` once per c
 ## Do Not (Hard Product Invariants)
 
 - **Do not** pose or lock-rotate meshes. Pins own placement. Shap-E owns rotation.
+- **Do not** let Mac MCP viewport edits change generation records, pin bindings or source geometry. Require separate opt-in for Shap-E text jobs, image-to-3D jobs and viewport snapshot exports. Only unpinned viewport nodes accept explicit transform commands. Keep local control and screenshot access opt-in. New Scene requires local confirmation and must preserve the scene on cancellation or save failure.
 - **Do not** rewrite the user's scene English (no 24-word clip). Poison-only stripping: `CAD` / `8K` / `photorealistic` / `highly detailed`.
 - **Do not** paste the whole scene into every Shap-E prompt.
 - **Do not** auto-fill leftover pins. Extra props are a `0…leftover` slider, default `0`.

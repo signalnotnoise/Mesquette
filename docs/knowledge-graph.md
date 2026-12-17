@@ -7,7 +7,7 @@
 **Machine copy:** [`knowledge-graph.json`](knowledge-graph.json)  
 **Keep in sync:** any Swift change in this repo must update this file and the JSON in the same turn. `scripts/check-knowledge-graph.sh` enforces it.
 
-This graph describes the **current working tree on `feature/visionOS`**, including uncommitted Director/pin work.
+This graph describes the **current working tree on `feature/mcp-director`**, including uncommitted Director/pin work.
 
 ---
 
@@ -44,6 +44,7 @@ Mac, iPhone, iPad and visionOS share image settings for Shap-E and image-only Tr
 12. **Failed Shap-E loads must retry.** Do not cache a thrown `loadTask`.
 13. **Pin ownership is two-sided.** Unbind only if that pin still belongs to the record being removed.
 14. **TripoSR is image-only.** The model picker forces image input; text prompts, Compile, and pin scenes always run on Shap-E. TripoSR single-image generation goes through `MLX3DSession` (mlx-3d-runtime-swift) and must be fed `ImageBackgroundRemoval.foregroundCutout` (alpha crop + adjustable square padding, 85% fill by default) — never the white Shap-E composite, which TripoSR meshes as a slab. Vision masks are Float32 (`L00f`) on current OSes.
+15. **Mac MCP is opt-in.** Explicit entity edits affect only unpinned viewport nodes. Preserve source geometry, history exports and pin ownership. Require separate permissions for screenshots, Shap-E text generation, image generation and local viewport exports. Only a local New Scene confirmation can clear history and pins.
 
 ---
 
@@ -254,7 +255,7 @@ Shap-E blobs are a **model prior** problem, not a Director bug, once prompts act
 
 | Platform | Renderer | Notes |
 |---|---|---|
-| macOS | SceneKit (`Mac3DPreviewView`, `SceneKitStudio` incl. shared `makeGeometry`) | Pin click/drag; tumble orbit (look down); walk first-person; shading modes |
+| macOS | SceneKit (`Mac3DPreviewView`, `SceneKitStudio` incl. shared `makeGeometry`, `ViewportStats`) | Pin click/drag; tumble orbit (look down); walk first-person; shading modes; opt-in SwiftUI performance HUD (FPS, process `phys_footprint` RAM, visible meshes & triangles, excluded from `SCNView` snapshots) |
 | iPad / iPhone | SceneKit | Phone: full-canvas + bottom sheet |
 | visionOS | RealityKit (`ImmersiveStudio`, `ShapEMeshAdapter`) | Glass table ~1.25 m forward, 0.72 m high. Vertex colors baked per triangle |
 
@@ -262,9 +263,34 @@ Table axes: **+X right, +Z toward the user**, Y up. Pin Y is height above the ta
 
 ---
 
+### Local MCP control on Mac
+
+SceneKitStudio offsets the mesh child from its raw geometry bounds, keeping the wrapper origin at the floor or airborne anchor. Camera framing, MCP world bounds and viewport exports share that placement under scaling, rotation and mesh replacement.
+
+With a single studio sharing AppModel history, the createScene tool asks the Mac user to save the visible scene as USDZ, discard it or cancel. Empty viewports omit Save. Only local approval and successful completion of any requested save retire the coordinator, undo history, pins and generation records. MacContentView rebuilds the viewport in place using sceneID. Poll getScene for newSceneStatus.
+
+The popover wraps permission and error messages, displays a selectable loopback URL with an ungrouped port number, and lets the user opt into writing the active session token (`0600`, in-place) to a chosen gitignored `token.txt` file via an app-scoped security bookmark (`StudioMCPTokenFile`), truncating it on `stop()` and app termination.
+
+```mermaid
+flowchart LR
+  StudioMCPControl --> StudioMCPServer
+  Client -->|Local authenticated POST| StudioMCPServer
+  StudioMCPServer --> StudioMCPTools
+  StudioMCPTools -->|Camera and undoable edits| Mac3DPreviewCoordinator
+  StudioMCPTools -->|Locally confirmed New Scene| AppModel
+  StudioMCPTools -->|Bounds| SceneKitStudio
+  StudioMCPTools -->|Opt-in text and image jobs| ContentViewModel
+  StudioMCPTools -->|Opt-in world-space snapshot| MeshExporter
+  StudioMCPTools -->|Permission required| ViewportPNG
+```
+
+MacContentView owns the listener. Mac3DPreviewView supplies its live coordinator. The server stops on disappearance. Generation tools use the existing single-flight generateMesh path with explicit Shap-E text or Shap-E/TripoSR image records and session-scoped status and cancellation. generateFromImage decodes a bounded inline PNG or JPEG off the main actor. Shap-E supports 1, 2 or 4 variations with optional background removal. TripoSR uses its own cutout settings and produces one mesh. The inspector draft, pins and Compile stay independent. Viewport copies and removals are undoable and do not change history. ViewportPart snapshots packed mesh buffers and transforms for off-main OBJ or USDZ export. Poll getExportStatus for local file paths. See [setup and tools](../README.md#local-mcp-director-on-mac).
+
 ## 11. Tests and how to verify
 
-Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'` (112 tests). visionOS build-for-testing also compiles. **Verified compile path:**
+Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for loopback, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
+
+Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'` (124 tests). visionOS build-for-testing also compiles. **Verified compile path:**
 
 ```
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
@@ -281,6 +307,7 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 | `DirectorSplitPolicyTests` | prompts: no posing, height split, fills never grow on pins |
 | `MeshExporterTests` | face index validation, OBJ+MTL ZIP, colored USDZ round trip |
 | `StudioCameraTests` | orbit pitch, walk |
+| `ViewportStatsTests` | FPS sliding window, `phys_footprint` RAM reader, visible mesh/triangle counts, HUD formatting |
 | `DirectorCompiledPromptTests` | normalize, drop cobbles, 6-cap |
 
 Do **not** add mesh-quality CI. Planner fixtures (titles, pinIDs, prompts) only.
@@ -332,6 +359,11 @@ macOS/Mac3DPreviewView.swift
 macOS/SceneKitStudio.swift
 macOS/Mac3DPreviewCoordinator.swift
 macOS/StudioCamera.swift
+macOS/ViewportStats.swift (ViewportStatsModel, ViewportStatsHUD, FrameRateTracker, ProcessMemoryReader)
+macOS/StudioMCPServer.swift (StudioMCPServer, StudioMCPControl, StudioMCPTokenFile)
+macOS/StudioMCPTools.swift (StudioMCPServer.Tool, StudioMCPServer.ViewportPart)
+../MesquetteTests/StudioMCPTests.swift
+../MesquetteTests/ViewportStatsTests.swift
 RuntimeAssetLocator.swift
 ```
 

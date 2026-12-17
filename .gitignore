@@ -29,6 +29,9 @@ scripts/*.env
 # Mac OS
 .DS_Store
 
+# Local MCP session token file (optional, user-selected)
+token.txt
+
 # ---------------------------------------------------
 # ML Models & Weights
 # ---------------------------------------------------

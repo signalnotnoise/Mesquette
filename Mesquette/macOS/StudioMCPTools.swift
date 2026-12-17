@@ -1,0 +1,507 @@
+#if os(macOS)
+import SceneKit
+import AppKit
+
+extension StudioMCPServer {
+    typealias JSON = [String: Any]
+
+    enum Tool: String, CaseIterable {
+        case createScene, getScene, getSceneSize, moveCamera, frameScene, placeEntity
+        case generateEntity, generateBatch, generateFromImage, getGenerationStatus, cancelGeneration
+        case exportEntity, exportScene, getExportStatus
+        case scaleEntity, removeEntity, duplicateEntity
+        case rotateOnXEntity, rotateOnYEntity, takeScreenshot
+
+        var specification: (description: String, properties: JSON) {
+            let description: String
+            let vector: JSON = ["type": "array", "items": ["type": "number", "minimum": -100, "maximum": 100],
+                                "minItems": 3, "maxItems": 3]
+            let id = ["type": "string", "format": "uuid"]
+            var properties: JSON = [:]
+            switch self {
+            case .generateFromImage:
+                description = "Submit a base64 PNG or JPEG (up to 6 MiB, no data URL) for local image-to-3D. Count defaults to 1. Only Shap-E supports 2 or 4. Poll getGenerationStatus."
+                properties = [
+                    "model": ["type": "string", "enum": ["shapE", "tripoSR"]],
+                    "imageBase64": ["type": "string", "minLength": 4, "maxLength": 8388608],
+                    "count": ["type": "integer", "enum": [1, 2, 4], "default": 1]
+                ]
+            case .generateEntity, .generateBatch:
+                description = "Start a Shap-E text job with studio settings. Returns jobId and entityIds. Batch count is 2 or 4 variations of one prompt."
+                properties = ["prompt": ["type": "string", "minLength": 1, "maxLength": 2048]]
+                if self == .generateBatch { properties["count"] = ["type": "integer", "enum": [2, 4]] }
+            case .getGenerationStatus, .cancelGeneration:
+                description = self == .getGenerationStatus ? "Read this session's job status and progress." : "Request cancellation of this session's active job."
+                properties = ["jobId": id]
+            case .exportEntity, .exportScene:
+                description = "Write a local viewport snapshot as USDZ or OBJ with MTL. Scene combines visible models in world space. Poll getExportStatus."
+                properties = ["format": ["type": "string", "enum": ["usdz", "obj"]]]
+                if self == .exportEntity { properties["id"] = id }
+            case .getExportStatus:
+                description = "Get export status and local output path when complete."
+                properties = ["jobId": id]
+            case .scaleEntity:
+                description = "Set absolute uniform viewport scale for an unpinned model."
+                properties = ["id": id, "scale": ["type": "number", "minimum": 0.01, "maximum": 100]]
+            case .removeEntity, .duplicateEntity:
+                description = self == .removeEntity ? "Remove from viewport only. History is retained." : "Clone an unpinned viewport model in place. Move the returned ID with placeEntity."
+                properties = ["id": id]
+            case .createScene: description = "Request a fresh scene in this window. User must approve clearing history, pins and models. Poll getScene.newSceneStatus for created, cancelled or failed."
+            case .getScene: description = "List visible model IDs, world transforms, bounds and camera. Y is up."
+            case .getSceneSize: description = "World bounds of models only, excluding the floor and lights."
+            case .moveCamera:
+                description = "Aim from eye at target, both world [x,y,z]. Returns actual camera after rig limits."
+                properties = ["eye": vector, "target": vector]
+            case .frameScene: description = "Fit the studio camera to all models."
+            case .placeEntity:
+                description = "Set an unpinned model's viewport position to world [x,y,z]."
+                properties = ["id": id, "position": vector]
+            case .rotateOnXEntity, .rotateOnYEntity:
+                description = "Set absolute \(self == .rotateOnXEntity ? "X" : "Y") Euler degrees on an unpinned display node."
+                properties = ["id": id, "degrees": ["type": "number", "minimum": -360, "maximum": 360]]
+            case .takeScreenshot: description = "Capture the SceneKit viewport PNG only. Requires separate user permission."
+            }
+            return (description, properties)
+        }
+
+        var requiredKeys: Set<String> {
+            self == .generateFromImage ? ["model", "imageBase64"] : Set(specification.properties.keys)
+        }
+
+        var definition: JSON {
+            let (description, properties) = specification
+            let schema: JSON = ["type": "object", "properties": properties, "required": requiredKeys.sorted(),
+                                "additionalProperties": false]
+            return ["name": rawValue, "description": description, "inputSchema": schema]
+        }
+    }
+
+    func rpc(_ body: Data) -> (String, Data) {
+        var id: Any = NSNull()
+        func reply(_ key: String, _ value: JSON) -> (String, Data) {
+            do {
+                let result: JSON = ["jsonrpc": "2.0", "id": id, key: value]
+                return ("200 OK", try JSONSerialization.data(withJSONObject: result))
+            } catch { return ("500 Internal Server Error", Data()) }
+        }
+        func error(_ code: Int, _ message: String) -> (String, Data) {
+            reply("error", ["code": code, "message": message])
+        }
+        let input: Any
+        do { input = try JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed) }
+        catch { return reply("error", ["code": -32700, "message": "Parse error"]) }
+        guard let request = input as? JSON, request["jsonrpc"] as? String == "2.0",
+              let method = request["method"] as? String else { return error(-32600, "Invalid request") }
+        guard let requestID = request["id"] else {
+            return method.hasPrefix("notifications/") ? ("202 Accepted", Data()) : ("400 Bad Request", Data())
+        }
+        guard requestID is String || number(requestID) != nil else { return error(-32600, "Invalid ID") }
+        id = requestID
+        guard let params = (request["params"] ?? JSON()) as? JSON else { return error(-32602, "Invalid params") }
+        switch method {
+        case "initialize":
+            let versions = ["2025-11-25", "2025-06-18", "2025-03-26"]
+            let version = params["protocolVersion"] as? String ?? ""
+            return reply("result", ["protocolVersion": versions.contains(version) ? version : versions[0],
+                                    "capabilities": ["tools": JSON()],
+                                    "serverInfo": ["name": "Mesquette", "version": "0.4.0"]])
+        case "ping": return reply("result", [:])
+        case "tools/list": return reply("result", ["tools": Tool.allCases.map(\.definition)])
+        case "tools/call":
+            guard let name = params["name"] as? String, let tool = Tool(rawValue: name),
+                  let args = (params["arguments"] ?? JSON()) as? JSON,
+                  tool.requiredKeys.isSubset(of: args.keys),
+                  Set(args.keys).isSubset(of: tool.specification.properties.keys) else { return error(-32602, "Invalid tool or arguments") }
+            do {
+                return reply("result", ["content": [try execute(tool, args)]])
+            } catch {
+                return reply("result", ["isError": true, "content": [["type": "text", "text": error.localizedDescription]]])
+            }
+        default: return error(-32601, "Method not found")
+        }
+    }
+
+    private func number(_ value: Any?) -> Float? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.floatValue.isFinite else { return nil }
+        return n.floatValue
+    }
+
+    private struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
+    private func execute(_ tool: Tool, _ args: JSON) throws -> JSON {
+        guard let c = coordinator, let view = c.scnView, let root = view.scene?.rootNode,
+              let owner = c.pending else { throw Failure("Studio unavailable") }
+        if requestingScene && ![Tool.getScene, .getSceneSize, .getExportStatus, .getGenerationStatus].contains(tool) {
+            throw Failure("Awaiting New Scene confirmation or save")
+        }
+        func vector(_ key: String) throws -> SIMD3<Float> {
+            guard let values = args[key] as? [Any], values.count == 3 else { throw Failure("Expected [x,y,z]") }
+            let floats = values.compactMap { number($0) }
+            guard floats.count == 3, floats.allSatisfy({ abs($0) <= 100 }) else { throw Failure("Invalid coordinate") }
+            return SIMD3(floats[0], floats[1], floats[2])
+        }
+        func xyz(_ v: SIMD3<Float>) -> [Float] { [v.x, v.y, v.z] }
+        func text(_ value: JSON) throws -> JSON {
+            let data = try JSONSerialization.data(withJSONObject: value)
+            return ["type": "text", "text": String(decoding: data, as: UTF8.self)]
+        }
+        func camera() -> JSON {
+            ["eye": xyz(c.rig.position), "target": xyz(c.rig.target), "mode": c.rig.view.rawValue]
+        }
+        func bounds(_ nodes: [SCNNode]) -> JSON {
+            guard let (low, high) = SceneKitStudio.worldExtents(of: nodes) else { return ["empty": true] }
+            return ["min": xyz(low), "max": xyz(high), "size": xyz(high - low)]
+        }
+        switch tool {
+        case .generateEntity, .generateBatch, .generateFromImage, .getGenerationStatus, .cancelGeneration:
+            return try text(generation(tool, args))
+        default: break
+        }
+        let visible = c.addedNodes.merging(c.directorCopies) { original, _ in original }
+            .filter { $0.value.parent === root && !$0.value.isHidden }
+        let boundIDs = Set(owner.pins.compactMap(\.recordID))
+        let pinnedIDs = boundIDs.union(owner.records.filter { $0.pinID != nil }.map(\.id))
+        func describe(_ id: UUID, _ node: SCNNode) -> JSON {
+            ["id": id.uuidString, "pinned": pinnedIDs.contains(id), "position": xyz(node.simdPosition),
+             "scale": node.simdScale.x, "duplicate": c.directorCopies[id] != nil,
+             "rotationDegrees": xyz(node.simdEulerAngles * (180 / Float.pi)), "bounds": bounds([node])]
+        }
+        switch tool {
+        case .exportEntity, .exportScene, .getExportStatus:
+            return try text(export(tool, args, visible))
+        case .createScene:
+            guard let appModel, appModel.macStudios.count <= 1 else {
+                throw Failure("Multiple studios share this history. Close the other studio windows before New Scene.")
+            }
+            guard canStartScene, let window = view.window, window.attachedSheet == nil else {
+                throw Failure("Wait for the studio to finish its current operation")
+            }
+            requestNewScene(in: window, nodes: visible.keys.sorted().compactMap { visible[$0] })
+            return try text(["status": newSceneStatus])
+        case .getScene:
+            return try text(["sceneId": sceneID.uuidString, "newSceneStatus": newSceneStatus, "camera": camera(), "entities": visible.keys.sorted().compactMap { id in visible[id].map { describe(id, $0) } }])
+        case .getSceneSize: return try text(bounds(Array(visible.values)))
+        case .takeScreenshot:
+            guard allowScreenshots else { throw Failure("Enable viewport screenshots in the Mac MCP panel") }
+            guard !view.bounds.isEmpty, let data = view.snapshot().tiffRepresentation,
+                  let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) else {
+                throw Failure("Viewport capture failed")
+            }
+            return ["type": "image", "mimeType": "image/png", "data": png.base64EncodedString()]
+        default: break
+        }
+        guard !c.isManipulatingScene else { throw Failure("Studio gesture in progress") }
+        if tool == .frameScene || tool == .moveCamera {
+            guard !c.isLocked else { throw Failure("Unlock the camera first") }
+            if tool == .frameScene { c.frameCamera(in: view, duration: 0) }
+            else {
+                let eye = try vector("eye"), target = try vector("target")
+                guard simd_distance(eye, target) >= StudioCameraRig.minDistance else { throw Failure("Eye too close to target") }
+                c.rig.aim(at: target, from: eye)
+                c.applyRig(to: view, duration: 0)
+            }
+            return try text(camera())
+        }
+        guard let raw = args["id"] as? String, let id = UUID(uuidString: raw),
+              let node = visible[id] else { throw Failure("Unknown entity") }
+        guard !pinnedIDs.contains(id) else { throw Failure("Pin controls this entity") }
+        switch tool {
+        case .scaleEntity:
+            guard let scale = number(args["scale"]), (0.01...100).contains(scale) else { throw Failure("Invalid scale") }
+            c.editFromDirector(node) { $0.simdScale = SIMD3(repeating: scale) }
+        case .removeEntity:
+            c.setDirectorVisibility(false, id: id, node: node, root: root, copy: c.directorCopies[id] != nil)
+            return try text(["removed": id.uuidString])
+        case .duplicateEntity:
+            let copy = node.clone()
+            let newID = UUID()
+            c.setDirectorVisibility(true, id: newID, node: copy, root: root, copy: true)
+            return try text(describe(newID, copy))
+        case .placeEntity:
+            let position = try vector("position")
+            c.editFromDirector(node) { $0.simdPosition = position }
+        case .rotateOnXEntity, .rotateOnYEntity:
+            guard let degrees = number(args["degrees"]), abs(degrees) <= 360 else { throw Failure("Invalid degrees") }
+            let axis = tool == .rotateOnXEntity ? 0 : 1
+            c.editFromDirector(node) { $0.simdEulerAngles[axis] = degrees * .pi / 180 }
+        default: throw Failure("Unsupported edit")
+        }
+        return try text(describe(id, node))
+    }
+
+    private var canStartScene: Bool {
+        guard let model = appModel, let vm = viewModel, let c = coordinator else { return false }
+        return model.macStudios.count <= 1 && !model.isDirectorBusy && !model.isProcessingImage && vm.generationTask == nil
+            && exportTask == nil && !c.isManipulatingScene
+    }
+
+    private func requestNewScene(in window: NSWindow, nodes: [SCNNode]) {
+        let alert = NSAlert()
+        alert.messageText = "Start a new scene?"
+        alert.informativeText = "A local MCP client wants to clear all models, pins, generation history and undo in this window. This cannot be undone."
+        if !nodes.isEmpty {
+            alert.informativeText += " Saving exports visible models only to Mesquette’s Exports folder and reveals the USDZ in Finder. History and pins are not saved."
+            alert.addButton(withTitle: "Save USDZ and Clear")
+        }
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Clear Without Saving").hasDestructiveAction = true
+        let session = token
+        newSceneStatus = "pending"
+        Task { [weak self, weak window] in
+            guard self?.token == session else { return }
+            guard let window else { self?.newSceneStatus = "cancelled"; return }
+            let answer = await alert.beginSheetModal(for: window)
+            guard let self, self.token == session, self.requestingScene else { return }
+            let save = !nodes.isEmpty && answer == .alertFirstButtonReturn
+            let clear = answer == (nodes.isEmpty ? .alertSecondButtonReturn : .alertThirdButtonReturn)
+            guard (save || clear), self.canStartScene else {
+                self.newSceneStatus = "cancelled"
+                return
+            }
+            if save {
+                self.newSceneStatus = "saving"
+                do {
+                    let parts = try nodes.map { try ViewportPart($0) }
+                    let url = try await Task.detached(priority: .utility) {
+                        let url = try MeshExporter.exportsDirectory()
+                            .appendingPathComponent("Scene-\(UUID().uuidString).usdz")
+                        try MeshExporter.exportUSDZ(ViewportPart.merge(parts), to: url)
+                        return url
+                    }.value
+                    guard self.token == session else { return }
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } catch {
+                    guard self.token == session else { return }
+                    self.newSceneStatus = "failed"
+                    let failure = NSAlert(error: error)
+                    failure.messageText = "Couldn’t save USDZ. Your scene is unchanged."
+                    failure.beginSheetModal(for: window, completionHandler: nil)
+                    return
+                }
+            }
+            self.finishNewScene()
+        }
+    }
+
+    private func finishNewScene() {
+        guard requestingScene, canStartScene, let model = appModel else {
+            newSceneStatus = "cancelled"
+            return
+        }
+        model.clearPlacementPins()
+        model.generationDict.removeAll()
+        model.generationOrder.removeAll()
+        model.compileGeneration &+= 1
+        model.lastCompilation = nil
+        model.directorIntent = nil
+        model.directorError = nil
+        model.pinPlanNote = nil
+        model.selectedPartID = nil
+        model.pinExtrasBudget = 0
+        jobs.removeAll()
+        imageJobs.removeAll()
+        activeJob = nil
+        coordinator?.retireScene()
+        coordinator = nil
+        sceneID = UUID()
+        newSceneStatus = "created"
+    }
+
+    private func generation(_ tool: Tool, _ args: JSON) throws -> JSON {
+        guard let model = appModel, let vm = viewModel else { throw Failure("Generation unavailable") }
+        if tool == .generateEntity || tool == .generateBatch || tool == .generateFromImage {
+            let imageJob = tool == .generateFromImage
+            guard imageJob ? allowImageGeneration : allowGeneration else {
+                throw Failure(imageJob ? "Enable image-to-3D generation in the MCP panel" : "Enable Shap-E text generation in the MCP panel")
+            }
+            guard !model.isDirectorBusy, vm.generationTask == nil else { throw Failure("Studio busy") }
+            let prompt: String
+            var image: String?
+            var params = model.currentParamsSnapshot(forText: true)
+            params.batchSize = 1
+            if imageJob {
+                guard let backend = args["model"] as? String, ["shapE", "tripoSR"].contains(backend),
+                      let encoded = args["imageBase64"] as? String,
+                      (4...8388608).contains(encoded.utf8.count), encoded.utf8.count.isMultiple(of: 4)
+                else { throw Failure("Expected shapE or tripoSR and a base64 PNG or JPEG") }
+                image = encoded
+                params.inputMode = "image"
+                if backend == "tripoSR" {
+                    prompt = "TripoSR image to 3D"
+                    let settings = model.tripoSettings
+                    params.tripoSettings = settings
+                    params.gridSize = settings.gridSize
+                    params.queryBatchSize = settings.queryBatchSize
+                    params.usesGPU = settings.usesGPU
+                    params.enableLivePartials = false
+                } else {
+                    prompt = "Shap-E image to 3D"
+                    params.removeImageBackground = model.removeImageBackground
+                    if model.inputMode == .text && params.guidanceScale == 15 { params.guidanceScale = 3 }
+                }
+            } else {
+                guard let text = args["prompt"] as? String, text.count <= 2048,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure("Invalid prompt") }
+                prompt = text
+            }
+            if let value = args["count"] {
+                let allowed = params.tripoSettings != nil ? [1] : (imageJob ? [1, 2, 4] : [2, 4])
+                guard number(value) != nil, let count = value as? Int, allowed.contains(count)
+                else { throw Failure("Allowed counts: \(allowed)") }
+                params.batchSize = count
+            }
+            let records = (0..<params.batchSize).map { index in
+                var row = params
+                row.seed = params.seed &+ index
+                return GenerationRecord(prompt: prompt, params: row)
+            }
+            vm.generateMesh(appModel: model, requestedRecords: records, imageBase64: image)
+            guard let task = vm.generationTask else { throw Failure("Studio busy") }
+            let job = UUID()
+            if imageJob { imageJobs.insert(job) }
+            jobs[job] = records.map(\.id)
+            activeJob = (job, task)
+            return ["jobId": job.uuidString, "entityIds": records.map { $0.id.uuidString }, "status": "queued"]
+        }
+        guard let raw = args["jobId"] as? String, let job = UUID(uuidString: raw),
+              let ids = jobs[job] else { throw Failure("Unknown job") }
+        guard imageJobs.contains(job) ? allowImageGeneration : allowGeneration else { throw Failure("Generation permission disabled") }
+        let running = activeJob?.id == job && activeJob?.task == vm.generationTask
+        if tool == .cancelGeneration {
+            guard running else { throw Failure("Job is no longer running") }
+            vm.cancelInFlightGeneration()
+        }
+        var result: JSON = ["jobId": raw, "entityIds": ids.map(\.uuidString)]
+        if running {
+            result["status"] = activeJob?.task.isCancelled == true ? "cancelling" : (model.isGenerating ? "running" : "queued")
+            result["progress"] = model.isGenerating ? model.progress : 0
+        } else {
+            result["status"] = "completed"
+            for id in ids {
+                guard let record = model.generationDict[id] else { throw Failure("Record unavailable") }
+                if case .failed(let message) = record.status {
+                    if imageJobs.contains(job) { result["error"] = message }
+                    result["status"] = message == "Cancelled" ? "cancelled" : "failed"
+                    break
+                }
+            }
+            result["progress"] = result["status"] as? String == "completed" ? 1 : 0
+        }
+        return result
+    }
+}
+
+extension StudioMCPServer {
+    private func export(_ tool: Tool, _ args: JSON, _ visible: [UUID: SCNNode]) throws -> JSON {
+        guard allowExport else { throw Failure("Enable local exports in the MCP panel") }
+        if tool == .getExportStatus {
+            guard let raw = args["jobId"] as? String, let job = UUID(uuidString: raw),
+                  let result = exports[job] else { throw Failure("Unknown export") }
+            return result
+        }
+        guard exportTask == nil else { throw Failure("Export in progress") }
+        guard let raw = args["format"] as? String, let format = MeshExportFormat(rawValue: raw) else {
+            throw MeshExporterError.unsupportedFormat
+        }
+        let nodes: [SCNNode]
+        if tool == .exportEntity {
+            guard let raw = args["id"] as? String, let id = UUID(uuidString: raw),
+                  let node = visible[id] else { throw Failure("Unknown entity") }
+            nodes = [node]
+        } else {
+            nodes = visible.keys.sorted().compactMap { visible[$0] }
+        }
+        guard !nodes.isEmpty else { throw MeshExporterError.emptyMesh }
+        let parts = try nodes.map { try ViewportPart($0) }
+        let job = UUID()
+        let initial: JSON = ["jobId": job.uuidString, "status": "running"]
+        exports[job] = initial
+        exportTask = Task { [weak self] in
+            defer { self?.exportTask = nil }
+            do {
+                let url = try await Task.detached(priority: .utility) {
+                    let geometry = try ViewportPart.merge(parts)
+                    let url = try MeshExporter.exportsDirectory().appendingPathComponent(job.uuidString)
+                        .appendingPathExtension(format.pathExtension)
+                    switch format {
+                    case .usdz: try MeshExporter.exportUSDZ(geometry, to: url)
+                    case .obj: try MeshExporter.exportOBJ(geometry, to: url)
+                    }
+                    return url
+                }.value
+                guard self?.exports[job] != nil else { return }
+                var result: JSON = ["jobId": job.uuidString, "status": "completed", "path": url.path]
+                if format == .obj { result["materialPath"] = MeshExporter.materialURL(forOBJ: url).path }
+                self?.exports[job] = result
+            } catch {
+                guard self?.exports[job] != nil else { return }
+                self?.exports[job] = ["jobId": job.uuidString, "status": "failed", "error": error.localizedDescription]
+            }
+        }
+        return initial
+    }
+
+    // Capture only SceneKitStudio's packed buffers on the main actor. The child
+    // world transform includes the local anchor offset and viewport edits.
+    nonisolated struct ViewportPart: Sendable {
+        let positions: Data
+        let indices: Data
+        let colors: Data?
+        let world: simd_float4x4
+
+        @MainActor init(_ node: SCNNode) throws {
+            guard let mesh = node.childNode(withName: "sit-mesh", recursively: false),
+                  let geometry = mesh.geometry,
+                  let source = geometry.sources(for: .vertex).first,
+                  source.usesFloatComponents, source.componentsPerVector == 3,
+                  source.bytesPerComponent == 4, source.dataStride == 12, source.dataOffset == 0,
+                  source.data.count == 12 * source.vectorCount else { throw MeshExporterError.invalidVertexData }
+            guard geometry.elements.count == 1, let faces = geometry.elements.first,
+                  faces.primitiveType == .triangles, faces.bytesPerIndex == 4,
+                  faces.data.count == 12 * faces.primitiveCount else { throw MeshExporterError.invalidFaceData }
+            positions = source.data
+            indices = faces.data
+            colors = geometry.sources(for: .color).first?.data
+            world = mesh.simdWorldTransform
+        }
+
+        static func merge(_ parts: [Self]) throws -> MeshExporter.Geometry {
+            var xyz: [Float] = [], triangles: [UInt32] = [], rgba: [Float] = []
+            let colored = parts.contains { $0.colors != nil }
+            for part in parts {
+                let base = xyz.count / 3
+                let count = part.positions.count / 12
+                guard UInt32(exactly: base + count) != nil else { throw MeshExporterError.invalidFaceData }
+                part.positions.withUnsafeBytes { bytes in
+                    for i in stride(from: 0, to: bytes.count, by: 12) {
+                        let v = part.world * SIMD4<Float>(bytes.loadUnaligned(fromByteOffset: i, as: Float.self),
+                            bytes.loadUnaligned(fromByteOffset: i + 4, as: Float.self),
+                            bytes.loadUnaligned(fromByteOffset: i + 8, as: Float.self), 1)
+                        xyz.append(v.x)
+                        xyz.append(v.y)
+                        xyz.append(v.z)
+                    }
+                }
+                try part.indices.withUnsafeBytes { bytes in
+                    for i in stride(from: 0, to: bytes.count, by: 4) {
+                        let index = bytes.loadUnaligned(fromByteOffset: i, as: UInt32.self)
+                        guard index < count else { throw MeshExporterError.invalidFaceData }
+                        triangles.append(UInt32(base) + index)
+                    }
+                }
+                if let colors = part.colors {
+                    guard colors.count == count * 16 else { throw MeshExporterError.invalidVertexData }
+                    colors.withUnsafeBytes { rgba.append(contentsOf: $0.bindMemory(to: Float.self)) }
+                } else if colored {
+                    rgba.append(contentsOf: repeatElement(1, count: count * 4))
+                }
+            }
+            return .init(positions: xyz, indices: triangles, colors: colored ? rgba : nil,
+                         vertexCount: xyz.count / 3, faceCount: triangles.count / 3)
+        }
+    }
+}
+#endif

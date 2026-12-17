@@ -79,7 +79,10 @@ nonisolated enum MeshExporter {
     /// exported as a PLY-style side channel is not used; instead we bake average
     /// albedo into the MTL for DCC previews.
     nonisolated static func exportOBJ(_ mesh: MeshResult, to url: URL) throws {
-        let geometry = try extractGeometry(from: mesh)
+        try exportOBJ(extractGeometry(from: mesh), to: url)
+    }
+
+    nonisolated static func exportOBJ(_ geometry: Geometry, to url: URL) throws {
         guard geometry.faceCount > 0 else { throw MeshExporterError.emptyMesh }
 
         let baseName = url.deletingPathExtension().lastPathComponent
@@ -153,7 +156,10 @@ nonisolated enum MeshExporter {
 
     /// Export USDZ via Model I/O (positions + indices; optional vertex colors).
     nonisolated static func exportUSDZ(_ mesh: MeshResult, to url: URL) throws {
-        let geometry = try extractGeometry(from: mesh)
+        try exportUSDZ(extractGeometry(from: mesh), to: url)
+    }
+
+    nonisolated static func exportUSDZ(_ geometry: Geometry, to url: URL) throws {
         guard geometry.faceCount > 0 else { throw MeshExporterError.emptyMesh }
 
         let (asset, texture) = try makeMDLAsset(geometry: geometry)

@@ -90,6 +90,52 @@ The architecture, invariants, and generation flows are documented in
 `docs/knowledge-graph.json`). If you change Swift code, update the graph
 and run `scripts/check-knowledge-graph.sh` — see [AGENTS.md](AGENTS.md).
 
+## Local MCP director on Mac
+
+Click **MCP** in the lower right of the viewport, enable local control and choose **Copy session token**. Only one window can own port 8765. The server is off by default. Turning it off or closing the studio revokes the token and the separate screenshot, text generation, image generation and export permissions. Jobs already submitted may finish. Session job IDs expire on disconnect.
+
+For Codex CLI, register the endpoint once.
+
+```sh
+codex mcp add mesquette --url http://127.0.0.1:8765/mcp --bearer-token-env-var MESQUETTE_MCP_TOKEN
+```
+
+Each time you enable the server, copy the new token and start a fresh client from that Mac.
+
+```sh
+MESQUETTE_MCP_TOKEN="$(pbpaste)" codex
+```
+
+Try “List the models, move the first unpinned one to [1, 0, 0], rotate it 30 degrees around Y, then frame the scene.” Unlock the camera for camera tools. Use ⌘Z for entity edits. Changes are local to the viewport and can reset when a model is rebuilt. They leave source meshes, history exports and pins unchanged. Explicit MCP exports capture the displayed transforms.
+
+**New Scene** requires a single open studio because windows share history. It clears models, copies, pins, generation history and undo only after local approval. Save USDZ and Clear writes visible geometry with its transforms to Mesquette’s Exports folder and reveals it in Finder. The file excludes hidden models, history and pins. If nothing is visible, only Cancel and Clear Without Saving are offered. A failed save leaves the scene intact. The MCP connection and generation settings survive the reset.
+
+**Image workflow** starts with a PNG or JPEG. A client with a text-to-image tool can create the reference first, then send its base64 bytes to `generateFromImage` for 3D reconstruction.
+
+T3 project registration uses `http://127.0.0.1:8765/mcp` with the Authorization header set to `Bearer ` followed by the session token. Refresh the T3 secret after restarting the listener. Keep the token out of source control.
+
+| Tool | Arguments and result |
+|---|---|
+| `createScene` | No arguments. Requests local confirmation to clear the current window. Poll `getScene.newSceneStatus` for `created`, `cancelled` or `failed` after `pending` or `saving`. |
+| `getScene` | `sceneId`, `newSceneStatus`, camera and visible entities with UUIDs, pin status, positions, Euler angles and bounds. Prompts are omitted. |
+| `getSceneSize` | World min, max and size of model bounds, or `{"empty":true}`. |
+| `placeEntity` | `id`, `position` as world [x,y,z], Y up. |
+| `rotateOnXEntity`, `rotateOnYEntity` | `id`, absolute `degrees` in −360…360. |
+| `moveCamera` | `eye` and `target` as world [x,y,z]. Returns actual values after camera limits. |
+| `frameScene` | Fit the camera to the models. |
+| `generateEntity`, `generateBatch` | Enable **Allow Shap-E text generation**. Supply a text `prompt` and for a batch a `count` of 2 or 4. One job at a time. Returns `jobId` and ordered `entityIds`. The studio keeps its draft and picker state. |
+| `generateFromImage` | Enable **Allow image-to-3D generation**. Supply `model` (`shapE` or `tripoSR`) and `imageBase64` (raw base64 PNG or JPEG). Optional `count` defaults to 1. Shap-E also accepts 2 or 4. Returns the same job and entity IDs as text generation. |
+| `getGenerationStatus`, `cancelGeneration` | Pass the current session's `jobId`. Cancellation is cooperative. Wait for completed, cancelled or failed before starting another job. |
+| `scaleEntity` | `id` and absolute uniform `scale` from 0.01 to 100. |
+| `duplicateEntity`, `removeEntity` | Unpinned `id` only. Duplicates start in place with a new ID. Removal detaches the display node and keeps history. |
+| `exportEntity`, `exportScene` | Enable local exports. Supply `format` (`usdz` or `obj`) and for an entity its `id`. Exports one flattened world-space mesh including visible copies, excluding studio fixtures. USDZ supports baked color. OBJ uses one average material. |
+| `getExportStatus` | Poll with `jobId`. Returns the unique local file path and optional MTL path in the app's Application Support/Mesquette/Exports directory. No caller-supplied paths. |
+| `takeScreenshot` | PNG of the SceneKit viewport. Enable **Allow viewport screenshots** separately. |
+
+The client chooses the model and may forward tool results to an outside provider. For an entirely local setup, use a local model with an MCP host that supports tool calls. Mesquette does not start an Ollama process or run an autonomous planning loop.
+
+The endpoint accepts stateless MCP JSON requests over HTTP/1.1 POST with a bearer token, explicit Content-Length and a 64 KiB body limit (9 MiB while image generation is enabled). Images are limited to 6 MiB before encoding, 50 megapixels and 16,384 pixels per side. The app corrects orientation and downsamples to at most 2,048 pixels per side before model preparation. Invalid image data fails the queued job. No file paths or URLs are accepted. Use the numeric loopback URL. Browser Origin headers, chunked uploads and streaming GET are unsupported.
+
 ## Tests
 
 Planner/layout tests live in `MesquetteTests/` and run on macOS:

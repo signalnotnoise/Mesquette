@@ -15,6 +15,11 @@ import ShapERuntime
 @Observable
 class AppModel {
 
+    #if os(macOS)
+    // WindowGroup shares history. A single viewport cannot save another window’s edits.
+    @ObservationIgnored var macStudios = Set<ObjectIdentifier>()
+    #endif
+
     // MARK: - Generation UI state (shared)
     enum InputMode: Hashable, Sendable { case text, image }
 
@@ -366,8 +371,8 @@ class AppModel {
     }
 
     /// Snapshot of params used for a generation (stored on completed records).
-    func currentParamsSnapshot() -> GenerationParams {
-        let tripo = generationModel == .tripoSR ? tripoSettings : nil
+    func currentParamsSnapshot(forText: Bool = false) -> GenerationParams {
+        let tripo = !forText && generationModel == .tripoSR ? tripoSettings : nil
         return GenerationParams(
             qualityPreset: qualityPreset.rawValue,
             batchSize: tripo == nil ? batchSize : 1,
@@ -378,9 +383,9 @@ class AppModel {
             seed: seed,
             usesGPU: tripo?.usesGPU ?? usesGPU,
             enableLivePartials: tripo == nil && enableLivePartials,
-            inputMode: inputMode == .image ? "image" : "text",
+            inputMode: !forText && inputMode == .image ? "image" : "text",
             tripoSettings: tripo,
-            removeImageBackground: inputMode == .image && tripo == nil ? removeImageBackground : nil
+            removeImageBackground: !forText && inputMode == .image && tripo == nil ? removeImageBackground : nil
         )
     }
 }

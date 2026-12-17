@@ -29,12 +29,11 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
   `replaceGeometry` deliberately never write wrapper `eulerAngles`;
   the only rotation is the user's lock-drag on the wrapper. Compile-time
   `rotationY` from templates is data, not applied pose correction.
-- **Sit is a pivot, not a pose.** Geometry lives on a child node named
-  `sit-mesh`; `applyPivot` sets the wrapper pivot to bbox XZ-center and
-  Y = lowest vertex (floor) or bbox center (airborne pins,
-  `y >= 0.15` via the `mesquette.attachCenter` node value). Swapping a
-  partial/final mesh refreshes the pivot and preserves wrapper position,
-  rotation, and scale.
+- **Local mesh alignment.** `alignMesh` offsets the `sit-mesh` child using
+  its geometry's XZ center and lowest Y for floor models or center Y for
+  airborne pins. The wrapper keeps an identity pivot so scale and rotation
+  apply to the offset as well as the vertices. Mesh replacement recomputes
+  the offset from raw geometry and preserves the wrapper transform.
 - **Vertex colors are the only texture.** Meshes carry an optional `RGBA`
   vertex channel (`Float` ×4/vertex). SceneKit shades it natively
   (`SCNGeometrySource` `.color`). RealityKit cannot, so

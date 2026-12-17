@@ -14,8 +14,11 @@ struct MacContentView: View {
     @State private var resetTrigger  = 0
     @State private var cameraView: StudioCameraRig.View = .orbit
     @State private var isInspectorVisible = true
+    @State private var mcp = StudioMCPServer()
     @State private var isPinning = false
+    @State private var stats = ViewportStatsModel()
     @AppStorage("mesquette.showGenerationHistory") private var isHistoryVisible = false
+    @AppStorage("mesquette.showViewportStats") private var isStatsVisible = false
 
     var body: some View {
         @Bindable var model = appModel
@@ -43,10 +46,33 @@ struct MacContentView: View {
                     onRetryPin: { id in
                         viewModel.retryPin(id: id, appModel: model)
                     },
-                    shadingMode:   model.shadingMode
+                    shadingMode:   model.shadingMode,
+                    mcp: mcp,
+                    showStats:     isStatsVisible,
+                    isGenerating:  model.isGenerating,
+                    stats:         stats
                 )
+                // Retire the coordinator and undo actions retaining removed meshes.
+                .id(mcp.sceneID)
                 .frame(minWidth: 420, maxWidth: .infinity, minHeight: 500)
                 .layoutPriority(1)
+                .overlay(alignment: .bottomTrailing) {
+                    StudioMCPControl(server: mcp).padding(12)
+                }
+                .onAppear {
+                    model.macStudios.insert(ObjectIdentifier(mcp))
+                    mcp.appModel = model
+                    mcp.viewModel = viewModel
+                    stats.setActive(isStatsVisible)
+                }
+                .onDisappear {
+                    model.macStudios.remove(ObjectIdentifier(mcp))
+                    mcp.stop()
+                    stats.setActive(false)
+                }
+                .onChange(of: isStatsVisible) { _, active in
+                    stats.setActive(active)
+                }
                 .overlay(alignment: .bottomLeading) {
                     if isPinning || !model.placementPins.isEmpty {
                         pinStatus.padding(12)
@@ -59,11 +85,23 @@ struct MacContentView: View {
                 viewportToolbar
                     .zIndex(2)
 
-                // Generation progress overlay
-                if model.isGenerating {
-                    generatingOverlay
-                        .frame(maxWidth: .infinity, maxHeight: .infinity,
-                               alignment: .topLeading)
+                // Performance HUD & generation progress overlay
+                if isStatsVisible || model.isGenerating {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if isStatsVisible {
+                            ViewportStatsHUD(snapshot: stats.snapshot)
+                                .transition(.opacity)
+                        }
+                        if model.isGenerating {
+                            generatingOverlay
+                        }
+                    }
+                    .padding(.top, 12)
+                    .padding(.leading, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .topLeading)
+                    .animation(.easeInOut(duration: 0.15), value: isStatsVisible)
+                    .zIndex(2)
                 }
             }
 
@@ -92,6 +130,19 @@ struct MacContentView: View {
                 .clipped()
                 .background(Color.mqSurface)
             }
+        }
+        .disabled(mcp.newSceneStatus == "saving")
+        .overlay {
+            if mcp.newSceneStatus == "saving" {
+                ProgressView("Saving scene…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .onChange(of: mcp.sceneID) {
+            cameraView = .orbit
+            isSceneLocked = false
+            isPinning = false
+            dragVertical = false
+            resetTrigger = 0
         }
         .animation(.easeInOut(duration: 0.2), value: isInspectorVisible)
         .animation(.easeInOut(duration: 0.2), value: isHistoryVisible)
@@ -176,6 +227,16 @@ struct MacContentView: View {
             }
 
             ToolbarIconButton(
+                icon: "speedometer",
+                isActive: isStatsVisible,
+                help: isStatsVisible
+                    ? "Hide performance HUD"
+                    : "Show performance HUD — FPS, RAM, meshes and triangles"
+            ) {
+                isStatsVisible.toggle()
+            }
+
+            ToolbarIconButton(
                 icon: "clock.arrow.circlepath",
                 isActive: isHistoryVisible,
                 help: isHistoryVisible
@@ -211,6 +272,7 @@ struct MacContentView: View {
         .padding(.trailing, 12)
         .animation(.easeInOut(duration: 0.15), value: isSceneLocked)
         .animation(.easeInOut(duration: 0.15), value: isPinning)
+        .animation(.easeInOut(duration: 0.15), value: isStatsVisible)
         .animation(.easeInOut(duration: 0.15), value: cameraView)
     }
 
@@ -271,7 +333,6 @@ struct MacContentView: View {
         }
         .padding(12)
         .background(Color.mqElevatedSurface, in: RoundedRectangle(cornerRadius: 10))
-        .padding(16)
     }
 }
 

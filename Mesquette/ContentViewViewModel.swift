@@ -1,4 +1,6 @@
 import SwiftUI
+import ImageIO
+import UniformTypeIdentifiers
 import RealityKit
 import MLX3DRuntime
 import ShapERuntime
@@ -26,7 +28,41 @@ class ContentViewModel {
     }
 
 
-    func generateMesh(appModel: AppModel) {
+    @concurrent
+    static func decodeSubmittedImage(_ encoded: String, removeBackground: Bool) async throws -> CGImage {
+        try Task.checkCancellation()
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048
+        ]
+        guard let bytes = Data(base64Encoded: encoded), bytes.count <= 6 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?,
+              [UTType.png.identifier, UTType.jpeg.identifier].contains(type),
+              let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = metadata[kCGImagePropertyPixelWidth] as? Int,
+              let height = metadata[kCGImagePropertyPixelHeight] as? Int,
+              (1...16384).contains(width), (1...16384).contains(height), width * height <= 50000000,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw NSError(domain: "Mesquette.ImagePreparation", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Expected a valid PNG or JPEG up to 6 MiB and 50 megapixels."
+            ])
+        }
+        try Task.checkCancellation()
+        if removeBackground {
+            do {
+                return try await ImageBackgroundRemoval.removeBackground(from: image) ?? image
+            } catch {
+                try Task.checkCancellation()
+                Logger(subsystem: "Mesquette", category: "image").error("Using original image after background removal failed: \(error.localizedDescription)")
+            }
+        }
+        return image
+    }
+
+    func generateMesh(appModel: AppModel, requestedRecords: [GenerationRecord]? = nil, imageBase64: String? = nil) {
         guard generationTask == nil, !appModel.isCompiling, !appModel.isInventing else { return }
         generationTask = Task { @MainActor in
             defer {
@@ -51,11 +87,12 @@ class ContentViewModel {
 
             // Add history records immediately so the chat panel shows them.
             // Each batch item gets a unique seed: base, base+1, … (matches KarrasSampler).
-            let inputMode = appModel.inputMode
-            let sourceImage = appModel.selectedImage
-            let promptText = inputMode == .image ? "Image to 3D Generation" : appModel.prompt
-            let generationModel = appModel.generationModel
-            let baseParams = appModel.currentParamsSnapshot()
+            let inputMode = requestedRecords == nil ? appModel.inputMode : (imageBase64 == nil ? .text : .image)
+            let sourceImage = requestedRecords == nil ? appModel.selectedImage : nil
+            let promptText = requestedRecords?.first?.prompt ?? (inputMode == .image ? "Image to 3D Generation" : appModel.prompt)
+            let baseParams = requestedRecords?.first?.params ?? appModel.currentParamsSnapshot()
+            let generationModel = requestedRecords == nil ? appModel.generationModel
+                : (baseParams.tripoSettings == nil ? .shapE : .tripoSR)
             let batchSize = baseParams.batchSize
             let stamp = DirectorSession.stamp(
                 forPrompt: promptText,
@@ -64,7 +101,7 @@ class ContentViewModel {
                 setIndex: nil,
                 setTitle: nil
             )
-            let records: [GenerationRecord] = (0..<batchSize).map { i in
+            let records: [GenerationRecord] = requestedRecords ?? (0..<batchSize).map { i in
                 let suffix = batchSize > 1 ? " (\(i + 1))" : ""
                 var itemParams = baseParams
                 itemParams.seed = baseParams.seed &+ i
@@ -96,6 +133,17 @@ class ContentViewModel {
 
             do {
                 try Task.checkCancellation()
+                let submittedImage: CGImage?
+                if let imageBase64 {
+                    appModel.progressPhaseLabel = "Preparing image…"
+                    submittedImage = try await Self.decodeSubmittedImage(
+                        imageBase64, removeBackground: baseParams.removeImageBackground == true
+                    )
+                    try Task.checkCancellation()
+                    appModel.progressPhaseLabel = "Loading model…"
+                } else {
+                    submittedImage = nil
+                }
                 // `generate` is @concurrent (off the main actor). IOGPU requires the
                 // Metal/MLX stream to be created while the app is in the foreground.
                 await GenerationSessionStore.shared.prepareForGPUWork()
@@ -180,7 +228,7 @@ class ContentViewModel {
 #else
                     let image = sourceImage?.cgImage
 #endif
-                    guard let cgImage = image else {
+                    guard let cgImage = submittedImage ?? image else {
                         appModel.isGenerating = false
                         appModel.progressPhaseLabel = ""
                         updateRecords(in: appModel, ids: recordIDs, status: .failed("No valid image provided"))
@@ -257,6 +305,7 @@ class ContentViewModel {
                     throw GenerationLoadError.bundleNotFound
                 }
 
+                try Task.checkCancellation()
                 appModel.progress = 0.98
                 appModel.progressPhaseLabel = "Finishing…"
 
@@ -280,7 +329,7 @@ class ContentViewModel {
                 updateRecords(
                     in: appModel,
                     ids: recordIDs,
-                    status: .failed("Stopped — keep Mesquette on screen while generating. iOS cannot run GPU work in the background.")
+                    status: .failed(requestedRecords != nil ? "Cancelled" : "Stopped — keep Mesquette on screen while generating. iOS cannot run GPU work in the background.")
                 )
             } catch ShapERuntimeError.gpuNotForeground {
                 appModel.isGenerating = false

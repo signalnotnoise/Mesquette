@@ -1,7 +1,7 @@
 {
   "schema": "mesquette.knowledge-graph.v1",
   "generated": "2026-11-25",
-  "branch": "feature/visionOS",
+  "branch": "feature/mcp-director",
   "product": {
     "name": "Mesquette",
     "codeName": "Mesquette",
@@ -16,6 +16,7 @@
     { "id": "RealityKitContent", "kind": "local", "path": "Packages/RealityKitContent" }
   ],
   "invariants": [
+    { "id": "local-mcp", "text": "Mac MCP is opt-in per studio, with separate screenshot, Shap-E text generation, image generation and local export permissions. Unpinned viewport edits preserve history, source meshes and pins. New Scene requires a single studio and local confirmation before clearing records and pins." },
     { "id": "pins-are-queue", "text": "Generate fills empty pins only. Retry is same prompt + new seed, not a re-plan." },
     { "id": "no-pose", "text": "Do not LLM-pose or lock-rotate meshes. Plant at pin; keep Shap-E rotation. Pin y is height." },
     { "id": "no-rewrite-english", "text": "Do not sanitize or clip the user scene. Strip only CAD/8K/photorealistic/highly detailed." },
@@ -32,6 +33,11 @@
     { "id": "triposr-image-only", "text": "TripoSR is image-to-3D only. Mac, iOS and visionOS pickers force image mode. Each platform retains the source photo for cutout and creates one output record; text, Compile, and pin scenes always run on Shap-E." }
   ],
   "nodes": [
+    { "id": "StudioMCPServer", "type": "service", "path": "Mesquette/macOS/StudioMCPServer.swift", "summary": "StudioMCPControl wraps permission and error text, shows the verbatim URL for the per-window loopback HTTP listener, and optionally writes/clears a user-selected 0600 token file via StudioMCPTokenFile app-scoped bookmark. Manages token and capture permission." },
+    { "id": "StudioMCPTools", "type": "viewport", "path": "Mesquette/macOS/StudioMCPTools.swift", "summary": "MCP JSON-RPC, locally confirmed in-place scene reset, session jobs, ViewportPart snapshot exports, scene queries, undoable viewport edits, camera and viewport PNG." },
+    { "id": "StudioMCPTests", "type": "test", "path": "MesquetteTests/StudioMCPTests.swift", "summary": "Authenticated HTTP, New Scene consent, token file 0600 write/clear and error isolation, image upload and model routing, transformed world bounds, replacement and viewport export tests." },
+    { "id": "ViewportStats", "type": "viewport", "path": "Mesquette/macOS/ViewportStats.swift", "summary": "Mac opt-in SwiftUI performance HUD: SceneKit render probe FPS, task_vm_info phys_footprint RAM, and visible mesh/triangle counts." },
+    { "id": "ViewportStatsTests", "type": "test", "path": "MesquetteTests/ViewportStatsTests.swift", "summary": "Unit tests for FrameRateTracker, ProcessMemoryReader, snapshot formatting, and visible mesh/triangle counting." },
     { "id": "Theme", "type": "ui", "path": "Mesquette/Theme.swift", "summary": "Plaster & Pin catalog colors and macOS SceneKit appearance resolution." },
     { "id": "SplashView", "type": "ui", "path": "Mesquette/SplashView.swift", "summary": "Point-cloud M during load, static mark for Reduce Motion; readiness or Skip opens studio." },
     { "id": "ImageModelControls", "type": "ui", "path": "Mesquette/Components/ParameterControlsView.swift", "summary": "Shared photo parameters for the selected backend. Mac Debug offers 16384 for Shap-E queries." },
@@ -43,7 +49,7 @@
     { "id": "TripoSettings", "type": "state", "path": "Mesquette/GenerationRecord.swift", "summary": "TripoSR photo preprocessing and extraction options, saved with each run." },
     { "id": "TripoSR", "type": "model", "summary": "Single-photo mesh reconstruction through MLX3DSession." },
     { "id": "AppModel", "type": "state", "path": "Mesquette/AppModel.swift", "summary": "Shared app state: prompt, pins, generationDict, extras budget, pinPlanNote. Shap-E query size defaults and resets to 16384 on Mac Debug, 4096 on Mac Release and 1024 elsewhere." },
-    { "id": "ContentViewModel", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel.swift", "summary": "generateAtPins, generateMesh, generateMeshSet, retryPin, Shap-E jobs." },
+    { "id": "ContentViewModel", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel.swift", "summary": "generateAtPins, generateMesh, generateMeshSet, retryPin, Shap-E and TripoSR jobs with off-main image decoding." },
     { "id": "ContentViewModelPlanning", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Planning.swift", "summary": "Extension: tag/extras planning with hard timeouts degrading to code cast." },
     { "id": "ContentViewModelProgress", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Progress.swift", "summary": "Extension: monotonic phase-weighted progress mapping." },
     { "id": "ContentViewModelPins", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Pins.swift", "summary": "Extension: generateAtPins and retryPin flows." },
@@ -65,7 +71,7 @@
     { "id": "MeshExporter", "type": "export", "path": "Mesquette/MeshExporter.swift", "summary": "OBJ+MTL ZIP, 64-byte-aligned USDA root and USDC mesh with optional PNG base color inside USDZ, validatedFaceIndices." },
     { "id": "TriangleColorAtlas", "type": "export", "path": "Mesquette/ShapEMeshAdapter.swift", "summary": "Per-face UVs and RGB texture shared by visionOS and colored USDZ export." },
     { "id": "ShapEMeshAdapter", "type": "viewport", "path": "Mesquette/ShapEMeshAdapter.swift", "summary": "visionOS MeshResult to RealityKit; shares face validation." },
-    { "id": "SceneKitStudio", "type": "viewport", "path": "Mesquette/macOS/SceneKitStudio.swift", "summary": "Plant mesh at pin without rest-pose sit; shared makeGeometry for macOS+iPad previews." },
+    { "id": "SceneKitStudio", "type": "viewport", "path": "Mesquette/macOS/SceneKitStudio.swift", "summary": "Offset the mesh child to its floor or airborne anchor before wrapper transforms. Shared macOS and iPad geometry and world bounds." },
     { "id": "StudioCamera", "type": "viewport", "path": "Mesquette/macOS/StudioCamera.swift", "summary": "Orbit tumble / top / walk. Not arcball." },
     { "id": "MacChatPanel", "type": "ui", "path": "Mesquette/macOS/MacChatPanelView.swift", "summary": "Create panel; Extra props slider; pinPlanNote." },
     { "id": "Mac3DPreview", "type": "ui", "path": "Mesquette/macOS/Mac3DPreviewView.swift", "summary": "SceneKit canvas, pin click/drag/retry." },
@@ -75,6 +81,14 @@
     { "id": "AssetDownloader", "type": "extension", "path": "AssetDownloader/BackgroundDownloadHandler.swift", "summary": "Background Assets StoreDownloaderExtension." }
   ],
   "edges": [
+    { "from": "Mac3DPreview", "to": "StudioMCPServer", "rel": "attaches-coordinator" },
+    { "from": "StudioMCPServer", "to": "StudioMCPTools", "rel": "dispatches" },
+    { "from": "StudioMCPTools", "to": "Mac3DPreviewCoordinator", "rel": "controls" },
+    { "from": "StudioMCPTools", "to": "ContentViewModel", "rel": "requests-text-or-image-generation" },
+    { "from": "StudioMCPTools", "to": "AppModel", "rel": "clears-scene-after-local-consent" },
+    { "from": "StudioMCPTools", "to": "MeshExporter", "rel": "exports-viewport-snapshot" },
+    { "from": "StudioMCPTools", "to": "SceneKitStudio", "rel": "reads-bounds" },
+    { "from": "StudioMCPTests", "to": "StudioMCPServer", "rel": "tests" },
     { "from": "Mac3DPreview", "to": "Theme", "rel": "uses" },
     { "from": "SplashView", "to": "GenerationSessionStore", "rel": "observes" },
     { "from": "MacChatPanel", "to": "ContentViewModel", "rel": "calls", "note": "generateAtPins when pins exist" },
@@ -121,9 +135,12 @@
     { "from": "MeshExporter", "to": "TriangleColorAtlas", "rel": "bakes", "note": "PNG diffuse texture for USDZ" },
     { "from": "ShapEMeshAdapter", "to": "TriangleColorAtlas", "rel": "bakes", "note": "visionOS unlit texture" },
     { "from": "MeshExporter", "to": "GenerationRecord", "rel": "reads", "note": "latestMesh" },
-    { "from": "StudioCamera", "to": "Mac3DPreview", "rel": "drives" }
+    { "from": "StudioCamera", "to": "Mac3DPreview", "rel": "drives" },
+    { "from": "Mac3DPreview", "to": "ViewportStats", "rel": "drives", "note": "opt-in render probe and visible mesh/triangle counts" },
+    { "from": "ViewportStatsTests", "to": "ViewportStats", "rel": "tests" }
   ],
   "flows": [
+    { "id": "mac-mcp", "primary": false, "steps": ["Enable MCP in the Mac studio", "Authenticate local POST", "Validate tool and live scene", "For createScene await local approval and any USDZ save before retiring the viewport and clearing history and pins", "Read bounds, edit unpinned nodes with undo, control camera or separately authorize capture, Shap-E text jobs, Shap-E or TripoSR image jobs or local snapshot exports"] },
     {
       "id": "image-generation",
       "primary": false,
@@ -175,8 +192,9 @@
     ]
   },
   "verify": {
+    "macMCP": "xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests",
     "macBuild": "DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild -scheme Mesquette -destination 'platform=macOS,arch=arm64' build",
-    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (112 tests including ModelSelectionTests and MeshExporterTests.testUSDZExport); visionOS build-for-testing compiles.",
+    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (124 tests including StudioMCPTests, ViewportStatsTests, ModelSelectionTests and MeshExporterTests.testUSDZExport); visionOS build-for-testing compiles.",
     "doNot": "Do not score Shap-E mesh quality in CI."
   }
 }

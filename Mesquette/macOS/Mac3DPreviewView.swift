@@ -12,6 +12,7 @@ import ShapERuntime
 struct NodeTransform {
     let position:    SCNVector3
     let eulerAngles: SCNVector3
+    let scale: SCNVector3
 }
 
 struct PreviewMeshStamp: Equatable {
@@ -134,6 +135,10 @@ struct Mac3DPreviewView: NSViewRepresentable {
     var onMovePin: ((UUID, Float, Float, Float) -> Void)?
     var onRetryPin: ((UUID) -> Void)?
     var shadingMode: AppModel.ShadingMode = .smooth
+    var mcp: StudioMCPServer?
+    var showStats: Bool = false
+    var isGenerating: Bool = false
+    var stats: ViewportStatsModel? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -167,6 +172,8 @@ struct Mac3DPreviewView: NSViewRepresentable {
         c.onRemovePin = onRemovePin
         c.onMovePin = onMovePin
         c.onRetryPin = onRetryPin
+        mcp?.coordinator = c
+        stats?.coordinator = c
         c.pending = self
         c.scheduleApply()
     }
@@ -179,6 +186,16 @@ struct Mac3DPreviewView: NSViewRepresentable {
         if let studio = view as? StudioSCNView {
             studio.cameraInput = coordinator
             studio.blockCameraDrag = isLocked || coordinator.draggedPinID != nil
+        }
+
+        if showStats {
+            if view.delegate !== stats?.probe { view.delegate = stats?.probe }
+        } else if view.delegate === stats?.probe {
+            view.delegate = nil
+        }
+        let continuous = showStats && !isGenerating
+        if view.rendersContinuously != continuous {
+            view.rendersContinuously = continuous
         }
 
         if coordinator.lastCameraView != cameraView {
