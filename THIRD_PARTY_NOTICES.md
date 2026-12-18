@@ -4,6 +4,14 @@ Mesquette is MIT licensed (see [LICENSE](LICENSE)). It builds on the
 following third-party work; model weights are not stored in this repository
 and are redistributed under their original licenses.
 
+## FLiTo (Mac research configuration)
+
+[FLiToRuntime](https://github.com/signalnotnoise/flito-mlx-swift) is MIT licensed, copyright (c) 2026 Ismael Alex Otero. The local MLX conversion of [Apple FLiTo](https://huggingface.co/apple/FLiTo) includes repacked generator, conditioning and decoder tensors. The weights are excluded from source control and distribution builds.
+
+Apple Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License Agreement.
+
+The local conversion includes the Apple license, NOTICE, DINOv2 Apache 2.0 terms and TRELLIS MIT terms. See the conversion README and accompanying license files in the local research bundle.
+
 ## Shap-E (model architecture and weights)
 
 Copyright (c) 2023 OpenAI. MIT License.

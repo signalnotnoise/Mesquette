@@ -47,7 +47,7 @@ final class StudioMCPTests: XCTestCase {
         XCTAssertEqual(result["protocolVersion"] as? String, "2025-06-18")
         _ = try await send("notifications/initialized", status: 202, notification: true)
         let list = try await send("tools/list", status: 200)
-        XCTAssertEqual((list["tools"] as? [JSON])?.count, 20)
+        XCTAssertEqual((list["tools"] as? [JSON])?.count, 23)
         let scene = SCNScene()
         let view = SCNView(frame: NSRect(x: 0, y: 0, width: 128, height: 128))
         view.scene = scene
@@ -131,21 +131,25 @@ final class StudioMCPTests: XCTestCase {
         server.viewModel = vm
         server.jobs[UUID()] = [record.id]
         let original = server.sceneID
-        func request() throws -> Bool {
+        func request() async throws -> Bool {
             let body: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "createScene"]]
-            let (_, data) = server.rpc(try JSONSerialization.data(withJSONObject: body))
+            let (_, data) = await server.rpc(try JSONSerialization.data(withJSONObject: body))
             let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
             return (reply["result"] as? JSON)?["isError"] as? Bool != true
         }
         app.isGenerating = true
-        XCTAssertFalse(try request())
+        let busyAccepted = try await request()
+        XCTAssertFalse(busyAccepted)
         app.isGenerating = false
         app.macStudios = [ObjectIdentifier(server), ObjectIdentifier(vm)]
-        XCTAssertFalse(try request())
+        let multipleAccepted = try await request()
+        XCTAssertFalse(multipleAccepted)
         app.macStudios.remove(ObjectIdentifier(vm))
         for response in [NSApplication.ModalResponse.alertSecondButtonReturn, .alertFirstButtonReturn, .alertThirdButtonReturn] {
-            XCTAssertTrue(try request())
-            XCTAssertFalse(try request())
+            let accepted = try await request()
+            XCTAssertTrue(accepted)
+            let duplicateAccepted = try await request()
+            XCTAssertFalse(duplicateAccepted)
             let deadline = ContinuousClock.now + .seconds(5)
             while window.attachedSheet == nil && ContinuousClock.now < deadline { await Task.yield() }
             let sheet = try XCTUnwrap(window.attachedSheet)
@@ -199,58 +203,63 @@ final class StudioMCPTests: XCTestCase {
             c.addedNodes[record.id] = node
         }
         @discardableResult
-        func call(_ name: String, _ args: JSON = [:], fails: Bool = false) throws -> JSON {
+        func call(_ name: String, _ args: JSON = [:], fails: Bool = false) async throws -> JSON {
             let params: JSON = ["name": name, "arguments": args]
             let body: JSON = ["jsonrpc": "2.0", "id": "test", "method": "tools/call", "params": params]
-            let (_, data) = server.rpc(try JSONSerialization.data(withJSONObject: body))
+            let (_, data) = await server.rpc(try JSONSerialization.data(withJSONObject: body))
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
             let result = try XCTUnwrap(json["result"] as? JSON)
             XCTAssertEqual(result["isError"] as? Bool ?? false, fails, name)
             return try XCTUnwrap((result["content"] as? [JSON])?.first)
         }
-        let read = try XCTUnwrap(call("getScene")["text"] as? String)
+        let readResponse = try await call("getScene")
+        let read = try XCTUnwrap(readResponse["text"] as? String)
         XCTAssertTrue(read.contains(model.id.uuidString))
         XCTAssertFalse(read.contains(model.prompt))
-        let size = try XCTUnwrap(call("getSceneSize")["text"] as? String)
+        let sizeResponse = try await call("getSceneSize")
+        let size = try XCTUnwrap(sizeResponse["text"] as? String)
         XCTAssertTrue(size.contains("\"size\":[1,1,1]"))
         let id = model.id.uuidString
-        try call("placeEntity", ["id": pinned.id.uuidString, "position": [1,2,3]], fails: true)
+        try await call("placeEntity", ["id": pinned.id.uuidString, "position": [1,2,3]], fails: true)
         c.pending?.pins = [PlacementPin(x: 0, z: 0, recordID: model.id)]
-        try call("rotateOnXEntity", ["id": id, "degrees": 30], fails: true)
+        try await call("rotateOnXEntity", ["id": id, "degrees": 30], fails: true)
         c.pending?.pins = []
-        try call("placeEntity", ["id": id, "position": [true,2,3] as [Any]], fails: true)
+        try await call("placeEntity", ["id": id, "position": [true,2,3] as [Any]], fails: true)
         let node = try XCTUnwrap(c.addedNodes[model.id])
         XCTAssertEqual(node.simdPosition, .zero)
-        try call("placeEntity", ["id": id, "position": [1,2,3]])
+        try await call("placeEntity", ["id": id, "position": [1,2,3]])
         XCTAssertEqual(node.simdPosition, SIMD3(1,2,3))
-        try call("rotateOnXEntity", ["id": id, "degrees": 30])
-        try call("rotateOnYEntity", ["id": id, "degrees": 45])
+        try await call("rotateOnXEntity", ["id": id, "degrees": 30])
+        try await call("rotateOnYEntity", ["id": id, "degrees": 45])
         XCTAssertEqual(node.simdEulerAngles.x, .pi / 6, accuracy: 0.001)
         XCTAssertEqual(node.simdEulerAngles.y, .pi / 4, accuracy: 0.001)
-        func payload(_ name: String, _ args: JSON = [:]) throws -> JSON {
-            let value = try XCTUnwrap(call(name, args)["text"] as? String)
+        func payload(_ name: String, _ args: JSON = [:]) async throws -> JSON {
+            let valueResponse = try await call(name, args)
+            let value = try XCTUnwrap(valueResponse["text"] as? String)
             return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value.utf8)) as? JSON)
         }
         for tool in ["duplicateEntity", "removeEntity"] {
-            try call(tool, ["id": pinned.id.uuidString], fails: true)
+            try await call(tool, ["id": pinned.id.uuidString], fails: true)
         }
-        try call("scaleEntity", ["id": pinned.id.uuidString, "scale": 2], fails: true)
-        try call("scaleEntity", ["id": id, "scale": 0], fails: true)
-        try call("scaleEntity", ["id": id, "scale": 2])
+        try await call("scaleEntity", ["id": pinned.id.uuidString, "scale": 2], fails: true)
+        try await call("scaleEntity", ["id": id, "scale": 0], fails: true)
+        try await call("scaleEntity", ["id": id, "scale": 2])
         XCTAssertEqual(node.simdScale, SIMD3(repeating: 2))
-        let copy = try XCTUnwrap(payload("duplicateEntity", ["id": id])["id"] as? String)
+        let copyResponse = try await payload("duplicateEntity", ["id": id])
+        let copy = try XCTUnwrap(copyResponse["id"] as? String)
         XCTAssertNotEqual(copy, id)
-        try call("placeEntity", ["id": copy, "position": [5,0,0]])
+        try await call("placeEntity", ["id": copy, "position": [5,0,0]])
         XCTAssertEqual(node.simdPosition, SIMD3(1,2,3))
         XCTAssertEqual(c.pending?.records.count, 2)
-        XCTAssertEqual((try payload("getScene")["entities"] as? [JSON])?.count, 3)
-        try call("removeEntity", ["id": copy])
-        try call("removeEntity", ["id": copy], fails: true)
+        let sceneResponse = try await payload("getScene")
+        XCTAssertEqual((sceneResponse["entities"] as? [JSON])?.count, 3)
+        try await call("removeEntity", ["id": copy])
+        try await call("removeEntity", ["id": copy], fails: true)
         XCTAssertTrue(c.directorCopies.isEmpty)
-        try call("exportScene", ["format": "obj"], fails: true)
+        try await call("exportScene", ["format": "obj"], fails: true)
         server.allowExport = true
-        try call("exportEntity", ["format": "obj", "id": copy], fails: true)
-        try call("exportScene", ["format": "../bad"], fails: true)
+        try await call("exportEntity", ["format": "obj", "id": copy], fails: true)
+        try await call("exportScene", ["format": "../bad"], fails: true)
         let vertices: [Float] = [0,0,0, 1,0,0, 0,1,0]
         let indices: [UInt32] = [0,1,2]
         let source = SCNGeometrySource(data: vertices.withUnsafeBytes { Data($0) }, semantic: .vertex,
@@ -262,9 +271,10 @@ final class StudioMCPTests: XCTestCase {
             SceneKitStudio.replaceGeometry(wrapper, with: SCNGeometry(sources: [source], elements: [element]))
         }
         // The same world transform must reach the MCP response and export.
-        try call("rotateOnYEntity", ["id": id, "degrees": 0])
-        try call("rotateOnXEntity", ["id": id, "degrees": -90])
-        let reported = try XCTUnwrap(payload("placeEntity", ["id": id, "position": [1,2,3]])["bounds"] as? JSON)
+        try await call("rotateOnYEntity", ["id": id, "degrees": 0])
+        try await call("rotateOnXEntity", ["id": id, "degrees": -90])
+        let reportedResponse = try await payload("placeEntity", ["id": id, "position": [1,2,3]])
+        let reported = try XCTUnwrap(reportedResponse["bounds"] as? JSON)
         let low = try XCTUnwrap(reported["min"] as? [Double])
         let high = try XCTUnwrap(reported["max"] as? [Double])
         let part = try StudioMCPServer.ViewportPart(node)
@@ -275,10 +285,10 @@ final class StudioMCPTests: XCTestCase {
             XCTAssertEqual(high[axis], try XCTUnwrap(values.max()), accuracy: 0.0001)
         }
         func exported(_ name: String, _ arguments: JSON) async throws -> URL {
-            let output = try payload(name, arguments)
+            let output = try await payload(name, arguments)
             let query = ["jobId": try XCTUnwrap(output["jobId"] as? String)]
             await server.exportTask?.value
-            let result = try payload("getExportStatus", query)
+            let result = try await payload("getExportStatus", query)
             XCTAssertEqual(result["status"] as? String, "completed", String(describing: result))
             return URL(fileURLWithPath: try XCTUnwrap(result["path"] as? String))
         }
@@ -298,25 +308,27 @@ final class StudioMCPTests: XCTestCase {
         server.viewModel = vm
         app.prompt = "Keep this draft"
         app.seed = 42
-        try call("generateEntity", ["prompt": "tower"], fails: true)
+        try await call("generateEntity", ["prompt": "tower"], fails: true)
         server.allowGeneration = true
-        try call("generateEntity", ["prompt": "  "], fails: true)
-        try call("generateBatch", ["prompt": "tower", "count": 3], fails: true)
-        let batch = try payload("generateBatch", ["prompt": "tower", "count": 2])
+        try await call("generateEntity", ["prompt": "  "], fails: true)
+        try await call("generateBatch", ["prompt": "tower", "count": 3], fails: true)
+        let batch = try await payload("generateBatch", ["prompt": "tower", "count": 2])
         let job = ["jobId": try XCTUnwrap(batch["jobId"] as? String)]
         XCTAssertEqual((batch["entityIds"] as? [String])?.count, 2)
-        XCTAssertEqual(try payload("getGenerationStatus", job)["status"] as? String, "queued")
-        try call("generateEntity", ["prompt": "second"], fails: true)
-        try call("cancelGeneration", ["jobId": UUID().uuidString], fails: true)
-        try call("cancelGeneration", job)
+        let queued = try await payload("getGenerationStatus", job)
+        XCTAssertEqual(queued["status"] as? String, "queued")
+        try await call("generateEntity", ["prompt": "second"], fails: true)
+        try await call("cancelGeneration", ["jobId": UUID().uuidString], fails: true)
+        try await call("cancelGeneration", job)
         await vm.generationTask?.value
-        XCTAssertEqual(try payload("getGenerationStatus", job)["status"] as? String, "cancelled")
+        let cancelled = try await payload("getGenerationStatus", job)
+        XCTAssertEqual(cancelled["status"] as? String, "cancelled")
         XCTAssertEqual(app.prompt, "Keep this draft")
         XCTAssertEqual(app.generationOrder.compactMap { app.generationDict[$0]?.params?.seed }, [42, 43])
-        let single = try payload("generateEntity", ["prompt": "shop"])
+        let single = try await payload("generateEntity", ["prompt": "shop"])
         XCTAssertEqual((single["entityIds"] as? [String])?.count, 1)
-        try call("cancelGeneration", job, fails: true)
-        try call("cancelGeneration", ["jobId": try XCTUnwrap(single["jobId"] as? String)])
+        try await call("cancelGeneration", job, fails: true)
+        try await call("cancelGeneration", ["jobId": try XCTUnwrap(single["jobId"] as? String)])
         await vm.generationTask?.value
         let png = try XCTUnwrap(view.snapshot().tiffRepresentation)
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: png))
@@ -327,23 +339,24 @@ final class StudioMCPTests: XCTestCase {
         }
         let encoded = try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).base64EncodedString()
         let tripo: JSON = ["model": "tripoSR", "imageBase64": encoded]
-        try call("generateFromImage", tripo, fails: true)
+        try await call("generateFromImage", tripo, fails: true)
         server.allowGeneration = false
         server.allowImageGeneration = true
-        try call("generateFromImage", ["model": "unknown", "imageBase64": encoded], fails: true)
-        try call("generateFromImage", ["model": "tripoSR", "imageBase64": encoded, "count": 2], fails: true)
-        try call("generateEntity", ["prompt": "tower"], fails: true)
+        try await call("generateFromImage", ["model": "unknown", "imageBase64": encoded], fails: true)
+        try await call("generateFromImage", ["model": "tripoSR", "imageBase64": encoded, "count": 2], fails: true)
+        try await call("generateEntity", ["prompt": "tower"], fails: true)
         let originalModel = app.generationModel
         let originalMode = app.inputMode
         for args in [tripo, ["model": "shapE", "imageBase64": encoded, "count": 4] as JSON] {
-            let result = try payload("generateFromImage", args)
+            let result = try await payload("generateFromImage", args)
             let query = ["jobId": try XCTUnwrap(result["jobId"] as? String)]
             let ids = try XCTUnwrap(result["entityIds"] as? [String])
             let isTripo = args["model"] as? String == "tripoSR"
             XCTAssertEqual(ids.count, isTripo ? 1 : 4)
-            try call("cancelGeneration", query)
+            try await call("cancelGeneration", query)
             await vm.generationTask?.value
-            XCTAssertEqual(try payload("getGenerationStatus", query)["status"] as? String, "cancelled")
+            let imageStatus = try await payload("getGenerationStatus", query)
+            XCTAssertEqual(imageStatus["status"] as? String, "cancelled")
             for raw in ids {
                 let id = try XCTUnwrap(UUID(uuidString: raw))
                 let params = try XCTUnwrap(app.generationDict[id]?.params)
@@ -355,20 +368,20 @@ final class StudioMCPTests: XCTestCase {
         XCTAssertEqual(app.inputMode, originalMode)
         XCTAssertEqual(app.prompt, "Keep this draft")
         XCTAssertNil(app.inputImage)
-        try call("createScene", fails: true) // No attached window for consent.
+        try await call("createScene", fails: true) // No attached window for consent.
         server.stop()
         XCTAssertFalse(server.allowGeneration)
         XCTAssertTrue(server.jobs.isEmpty)
         let camera = ["eye": [1,2,3], "target": [0,0,0]]
         c.isLocked = true
-        try call("moveCamera", camera, fails: true)
+        try await call("moveCamera", camera, fails: true)
         c.isLocked = false
-        try call("moveCamera", camera)
+        try await call("moveCamera", camera)
         XCTAssertLessThan(simd_distance(c.rig.position, SIMD3(1,2,3)), 0.001)
-        try call("frameScene")
-        try call("takeScreenshot", fails: true)
+        try await call("frameScene")
+        try await call("takeScreenshot", fails: true)
         server.allowScreenshots = true
-        let image = try call("takeScreenshot")
+        let image = try await call("takeScreenshot")
         XCTAssertEqual(image["mimeType"] as? String, "image/png")
         XCTAssertTrue((image["data"] as? String)?.hasPrefix("iVBOR") == true)
     }

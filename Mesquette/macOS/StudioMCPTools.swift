@@ -1,11 +1,14 @@
 #if os(macOS)
 import SceneKit
 import AppKit
+import MLX3DRuntime
+import FLiToRuntime
 
 extension StudioMCPServer {
     typealias JSON = [String: Any]
 
     enum Tool: String, CaseIterable {
+        case orbitGaussianCamera, exportGaussianPLY, inspectGaussianScene
         case createScene, getScene, getSceneSize, moveCamera, frameScene, placeEntity
         case generateEntity, generateBatch, generateFromImage, getGenerationStatus, cancelGeneration
         case exportEntity, exportScene, getExportStatus
@@ -19,10 +22,19 @@ extension StudioMCPServer {
             let id = ["type": "string", "format": "uuid"]
             var properties: JSON = [:]
             switch self {
+            case .inspectGaussianScene:
+                description = "Inspect the whole FLiTo scene from front, right, rear and elevated angles. Returns four labeled PNGs without moving the camera. Requires screenshot permission."
+            case .orbitGaussianCamera:
+                description = "FLiTo only. Set absolute camera yaw and pitch in degrees and zoom multiplier. Z is up."
+                properties = ["yaw": ["type": "number", "minimum": -360, "maximum": 360],
+                              "pitch": ["type": "number", "minimum": -88.8, "maximum": 88.8],
+                              "zoom": ["type": "number", "minimum": 0.3, "maximum": 6]]
+            case .exportGaussianPLY:
+                description = "Export the current FLiTo result as a local Gaussian PLY with export permission. Poll getExportStatus."
             case .generateFromImage:
-                description = "Submit a base64 PNG or JPEG (up to 6 MiB, no data URL) for local image-to-3D. Count defaults to 1. Only Shap-E supports 2 or 4. Poll getGenerationStatus."
+                description = "Submit a base64 PNG or JPEG (up to 6 MiB, no data URL) for local image-to-3D. FLiTo appends one object per request while selected. Count defaults to 1. Only Shap-E supports 2 or 4. Poll getGenerationStatus."
                 properties = [
-                    "model": ["type": "string", "enum": ["shapE", "tripoSR"]],
+                    "model": ["type": "string", "enum": ["shapE", "tripoSR", "flito"]],
                     "imageBase64": ["type": "string", "minLength": 4, "maxLength": 8388608],
                     "count": ["type": "integer", "enum": [1, 2, 4], "default": 1]
                 ]
@@ -47,8 +59,8 @@ extension StudioMCPServer {
                 description = self == .removeEntity ? "Remove from viewport only. History is retained." : "Clone an unpinned viewport model in place. Move the returned ID with placeEntity."
                 properties = ["id": id]
             case .createScene: description = "Request a fresh scene in this window. User must approve clearing history, pins and models. Poll getScene.newSceneStatus for created, cancelled or failed."
-            case .getScene: description = "List visible model IDs, world transforms, bounds and camera. Y is up."
-            case .getSceneSize: description = "World bounds of models only, excluding the floor and lights."
+            case .getScene: description = "Read the current viewport. Meshes use Y up. FLiTo reports Z-up entities, splat count, readiness and orbit camera."
+            case .getSceneSize: description = "Bounds of visible meshes or FLiTo splat centers."
             case .moveCamera:
                 description = "Aim from eye at target, both world [x,y,z]. Returns actual camera after rig limits."
                 properties = ["eye": vector, "target": vector]
@@ -59,7 +71,7 @@ extension StudioMCPServer {
             case .rotateOnXEntity, .rotateOnYEntity:
                 description = "Set absolute \(self == .rotateOnXEntity ? "X" : "Y") Euler degrees on an unpinned display node."
                 properties = ["id": id, "degrees": ["type": "number", "minimum": -360, "maximum": 360]]
-            case .takeScreenshot: description = "Capture the SceneKit viewport PNG only. Requires separate user permission."
+            case .takeScreenshot: description = "Capture the active 3D viewport PNG only. Requires separate user permission."
             }
             return (description, properties)
         }
@@ -76,7 +88,7 @@ extension StudioMCPServer {
         }
     }
 
-    func rpc(_ body: Data) -> (String, Data) {
+    func rpc(_ body: Data) async -> (String, Data) {
         var id: Any = NSNull()
         func reply(_ key: String, _ value: JSON) -> (String, Data) {
             do {
@@ -113,7 +125,10 @@ extension StudioMCPServer {
                   tool.requiredKeys.isSubset(of: args.keys),
                   Set(args.keys).isSubset(of: tool.specification.properties.keys) else { return error(-32602, "Invalid tool or arguments") }
             do {
-                return reply("result", ["content": [try execute(tool, args)]])
+                if tool == .inspectGaussianScene {
+                    return reply("result", ["content": try await inspectGaussianScene()])
+                }
+                return reply("result", ["content": [try await execute(tool, args)]])
             } catch {
                 return reply("result", ["isError": true, "content": [["type": "text", "text": error.localizedDescription]]])
             }
@@ -131,7 +146,165 @@ extension StudioMCPServer {
         init(_ message: String) { errorDescription = message }
     }
 
-    private func execute(_ tool: Tool, _ args: JSON) throws -> JSON {
+    private func xyz(_ v: SIMD3<Float>) -> [Float] { [v.x, v.y, v.z] }
+    private func text(_ value: JSON) throws -> JSON {
+        let data = try JSONSerialization.data(withJSONObject: value)
+        return ["type": "text", "text": String(decoding: data, as: UTF8.self)]
+    }
+
+    private func inspectGaussianScene() async throws -> [JSON] {
+        guard allowScreenshots, !capturingSplats, let studio = splats, studio.isSelected,
+              !studio.busy, let renderer = studio.renderer, let canvas = studio.canvas,
+              canvas.renderer === renderer else {
+            throw Failure("Enable screenshots and wait for a ready FLiTo scene")
+        }
+        capturingSplats = true
+        defer { capturingSplats = false }
+        var content: [JSON] = []
+        let angles: [(String, Float, Float)] = [("Front", 0, 0), ("Right", 90, 0),
+                                               ("Rear", 180, 0), ("Elevated", 45, 40)]
+        for (name, yaw, pitch) in angles {
+            try Task.checkCancellation()
+            let png = try await canvas.screenshot(angle: (yaw, pitch))
+            guard allowScreenshots, studio.isSelected, studio.renderer === renderer,
+                  studio.canvas === canvas, canvas.renderer === renderer else {
+                throw Failure("Viewport or permission changed")
+            }
+            content.append(["type": "text", "text": "\(name) · yaw \(yaw)°, pitch \(pitch)°, Z up"])
+            content.append(["type": "image", "mimeType": "image/png", "data": png])
+        }
+        return content
+    }
+
+    private func gaussianTool(_ tool: Tool, _ args: JSON, _ studio: FLiToStudio) async throws -> JSON {
+        guard !requestingScene else { throw Failure("New Scene pending") }
+        if tool == .generateFromImage {
+            guard allowImageGeneration else { throw Failure("Enable image generation in the MCP panel") }
+            guard let model = appModel, !model.isDirectorBusy, !studio.busy,
+                  let bundle = FLiToStudio.bundledModel else { throw Failure("FLiTo unavailable or busy") }
+            guard args["model"] as? String == "flito", args["count"] == nil || number(args["count"]) == 1,
+                  let encoded = args["imageBase64"] as? String, (4...8388608).contains(encoded.utf8.count),
+                  encoded.utf8.count.isMultiple(of: 4) else { throw Failure("Expected one FLiTo PNG or JPEG") }
+            let job = UUID(), entity = UUID()
+            let initial: JSON = ["jobId": job.uuidString, "entityIds": [entity.uuidString], "status": "running"]
+            splatJobs[job] = initial
+            activeSplatJob = job
+            studio.start(appModel: model, local: bundle, id: entity, encoded: encoded) { [weak self] status in
+                guard let self, activeSplatJob == job else { return }
+                splatJobs[job]?["status"] = status
+                if status == "failed" { splatJobs[job]?["error"] = "FLiTo generation failed. Check the Mac inspector." }
+                activeSplatJob = nil
+            }
+            return try text(initial)
+        }
+        if tool == .placeEntity || tool == .scaleEntity || tool == .removeEntity || tool == .duplicateEntity {
+            guard let raw = args["id"] as? String, let id = UUID(uuidString: raw),
+                  !studio.busy, var scene = studio.result,
+                  let index = scene.objects.firstIndex(where: { $0.id == id }) else {
+                throw Failure("Unknown Gaussian object or scene busy")
+            }
+            var object = scene.objects[index]
+            switch tool {
+            case .placeEntity:
+                guard let values = args["position"] as? [Any], values.count == 3 else { throw Failure("Expected [x,y,z]") }
+                let coordinates = values.compactMap { number($0) }
+                guard coordinates.count == 3, coordinates.allSatisfy({ abs($0) <= 100 }) else {
+                    throw Failure("Invalid Gaussian position")
+                }
+                object.position = SIMD3(coordinates[0], coordinates[1], coordinates[2])
+                scene.objects[index] = object
+            case .scaleEntity:
+                guard let scale = number(args["scale"]), (0.01...100).contains(scale) else { throw Failure("Invalid scale") }
+                object.scale = scale
+                scene.objects[index] = object
+            case .duplicateEntity:
+                object = .init(id: UUID(), source: object.source, position: object.position, scale: object.scale)
+                scene.objects.append(object)
+            default:
+                scene.objects.remove(at: index)
+            }
+            if scene.objects.isEmpty { studio.clearPreview() }
+            else { try await studio.arrange(scene) }
+            if tool == .removeEntity { return try text(["removed": object.id.uuidString]) }
+            return try text(["id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale])
+        }
+        if tool == .getScene {
+            var state: JSON = ["viewport": "flito", "up": "Z", "busy": studio.busy,
+                               "ready": studio.renderer != nil, "splatCount": studio.result?.count ?? 0]
+            state["entities"] = studio.result?.objects.map { object -> JSON in
+                ["id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale,
+                 "splatCount": object.source.count]
+            } ?? []
+            state["camera"] = studio.canvas?.camera
+            return try text(state)
+        }
+        if tool == .exportGaussianPLY {
+            guard allowExport, let result = studio.result, !studio.busy, exportTask == nil else {
+                throw Failure("Enable local exports and wait for an available Gaussian result")
+            }
+            let id = UUID()
+            let initial: JSON = ["jobId": id.uuidString, "status": "running"]
+            exports[id] = initial
+            exportTask = Task { [weak self] in
+                defer { self?.exportTask = nil }
+                do {
+                    let url = try await result.exportPLY(id: id)
+                    guard self?.exports[id] != nil else { return }
+                    self?.exports[id] = ["jobId": id.uuidString, "status": "completed", "path": url.path]
+                } catch {
+                    guard self?.exports[id] != nil else { return }
+                    self?.exports[id] = ["jobId": id.uuidString, "status": "failed", "error": error.localizedDescription]
+                }
+            }
+            return try text(initial)
+        }
+        guard let renderer = studio.renderer, let canvas = studio.canvas, canvas.renderer === renderer else {
+            throw Failure("Generate a Gaussian preview first")
+        }
+        switch tool {
+        case .getSceneSize:
+            return try text(["min": xyz(renderer.minimum), "max": xyz(renderer.maximum),
+                             "size": xyz(renderer.maximum - renderer.minimum)])
+        case .orbitGaussianCamera:
+            guard let yaw = number(args["yaw"]), abs(yaw) <= 360,
+                  let pitch = number(args["pitch"]), abs(pitch) <= 88.8,
+                  let zoom = number(args["zoom"]), (0.3...6).contains(zoom) else {
+                throw Failure("Invalid yaw, pitch or zoom")
+            }
+            canvas.orbit(yaw: yaw, pitch: pitch, zoom: zoom)
+            return try text(["camera": canvas.camera])
+        case .frameScene:
+            canvas.orbit(yaw: 0, pitch: 0, zoom: 1)
+            return try text(["camera": canvas.camera])
+        case .takeScreenshot:
+            guard allowScreenshots, !capturingSplats else { throw Failure("Screenshots disabled or busy") }
+            capturingSplats = true
+            defer { capturingSplats = false }
+            let png = try await canvas.screenshot()
+            guard allowScreenshots, studio.isSelected, studio.renderer === renderer else {
+                throw Failure("Viewport or permission changed")
+            }
+            return ["type": "image", "mimeType": "image/png", "data": png]
+        default: throw Failure("Switch to a mesh model for this tool")
+        }
+    }
+
+    private func execute(_ tool: Tool, _ args: JSON) async throws -> JSON {
+        if tool == .getGenerationStatus || tool == .cancelGeneration,
+           let raw = args["jobId"] as? String, let id = UUID(uuidString: raw), let status = splatJobs[id] {
+            guard allowImageGeneration else { throw Failure("Image permission disabled") }
+            if tool == .cancelGeneration {
+                guard activeSplatJob == id, let task = splats?.job else { throw Failure("Job is no longer running") }
+                task.cancel()
+                splatJobs[id]?["status"] = "cancelling"
+            }
+            return try text(splatJobs[id] ?? status)
+        }
+        if tool == .getExportStatus { return try text(export(tool, args, [:])) }
+        if let studio = splats, studio.isSelected {
+            return try await gaussianTool(tool, args, studio)
+        }
+        guard tool != .orbitGaussianCamera, tool != .exportGaussianPLY else { throw Failure("Select FLiTo first") }
         guard let c = coordinator, let view = c.scnView, let root = view.scene?.rootNode,
               let owner = c.pending else { throw Failure("Studio unavailable") }
         if requestingScene && ![Tool.getScene, .getSceneSize, .getExportStatus, .getGenerationStatus].contains(tool) {
@@ -142,11 +315,6 @@ extension StudioMCPServer {
             let floats = values.compactMap { number($0) }
             guard floats.count == 3, floats.allSatisfy({ abs($0) <= 100 }) else { throw Failure("Invalid coordinate") }
             return SIMD3(floats[0], floats[1], floats[2])
-        }
-        func xyz(_ v: SIMD3<Float>) -> [Float] { [v.x, v.y, v.z] }
-        func text(_ value: JSON) throws -> JSON {
-            let data = try JSONSerialization.data(withJSONObject: value)
-            return ["type": "text", "text": String(decoding: data, as: UTF8.self)]
         }
         func camera() -> JSON {
             ["eye": xyz(c.rig.position), "target": xyz(c.rig.target), "mode": c.rig.view.rawValue]

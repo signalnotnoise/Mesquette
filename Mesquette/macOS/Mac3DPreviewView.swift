@@ -136,6 +136,7 @@ struct Mac3DPreviewView: NSViewRepresentable {
     var onRetryPin: ((UUID) -> Void)?
     var shadingMode: AppModel.ShadingMode = .smooth
     var mcp: StudioMCPServer?
+    var suspended = false
     var showStats: Bool = false
     var isGenerating: Bool = false
     var stats: ViewportStatsModel? = nil
@@ -166,6 +167,15 @@ struct Mac3DPreviewView: NSViewRepresentable {
 
     func updateNSView(_ view: SCNView, context: Context) {
         let c = context.coordinator
+        if suspended {
+            mcp?.coordinator = nil
+            c.cancelWalkInput()
+            view.rendersContinuously = false
+            view.isHidden = true
+            c.pending = nil
+            return
+        }
+        view.isHidden = false
         c.isLocked = isLocked
         c.isPinning = isPinning
         c.onDropPin = onDropPin

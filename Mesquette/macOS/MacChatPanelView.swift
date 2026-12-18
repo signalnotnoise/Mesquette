@@ -15,6 +15,7 @@ import os
 struct MacChatPanelView: View {
     @Bindable var appModel: AppModel
     @Binding var isHistoryVisible: Bool
+    @Bindable var splats: FLiToStudio
     let onGenerate: () -> Void
     var onGenerateSet: () -> Void = {}
     var onRetryPin: (UUID) -> Void = { _ in }
@@ -44,7 +45,15 @@ struct MacChatPanelView: View {
         VStack(spacing: 0) {
             header
 
-            if isHistoryVisible {
+            if splats.isSelected {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionLabel("Create")
+                        modelPicker
+                        FLiToControls(appModel: appModel, state: splats)
+                    }.padding(16)
+                }
+            } else if isHistoryVisible {
                 GeometryReader { geo in
                     let createH = createPaneHeight(middle: geo.size.height)
                     VStack(spacing: 0) {
@@ -65,10 +74,10 @@ struct MacChatPanelView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Divider()
-
-            advancedSection
-                .padding(16)
+            if !splats.isSelected {
+                Divider()
+                advancedSection.padding(16)
+            }
         }
         .frame(minWidth: 320)
         .clipped()
@@ -111,7 +120,7 @@ struct MacChatPanelView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(AppIdentity.name)
                     .font(.headline)
-                Text("Text or image → 3D mesh")
+                Text(splats.isSelected ? "Image → Gaussian splats" : "Text or image → 3D mesh")
                     .font(.caption)
                     .foregroundStyle(Color.mqTextSecondary)
             }
@@ -129,22 +138,32 @@ struct MacChatPanelView: View {
 
     // MARK: - Create (primary)
 
+    private var modelPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Model").font(.subheadline.weight(.medium))
+            Picker("Model", selection: Binding<MLX3DBackend>(
+                get: { splats.isSelected ? .flito : appModel.generationModel },
+                set: { backend in
+                    splats.select(backend, appModel: appModel)
+                }
+            )) {
+                Text("Shap-E").tag(MLX3DBackend.shapE)
+                Text("TripoSR").tag(MLX3DBackend.tripoSR)
+                if FLiToStudio.bundledModel != nil {
+                    Text("FLiTo").tag(MLX3DBackend.flito)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(appModel.isDirectorBusy || appModel.isProcessingImage || splats.busy)
+        }
+    }
+
     private var createSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionLabel("Create")
-
-            // Model backend — TripoSR is image-to-3D only; text/pin scenes run on Shap-E.
             VStack(alignment: .leading, spacing: 6) {
-                Text("Model")
-                    .font(.subheadline.weight(.medium))
-                Picker("Model", selection: $appModel.generationModel) {
-                    Text("Shap-E").tag(MLX3DBackend.shapE)
-                    Text("TripoSR").tag(MLX3DBackend.tripoSR)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(appModel.isGenerating)
-                .help("Shap-E: text or image. TripoSR: image only, cleaner geometry.")
+                modelPicker
                 if appModel.generationModel == .tripoSR {
                     Text("TripoSR converts one image to a mesh. For text prompts and pin scenes, switch to Shap-E.")
                         .font(.caption2)

@@ -10,12 +10,14 @@
     "purpose": "On-device scene ideation: Foundation Models split a brief, Shap-E text300m sculpts one closed mesh per pin or part."
   },
   "packages": [
-    { "id": "mlx-swift", "kind": "remote", "url": "https://github.com/ml-explore/mlx-swift" },
-    { "id": "ShapERuntime", "kind": "remote-package", "path": "(SwiftPM) shap-e-mlx-swift", "url": "https://github.com/signalnotnoise/shap-e-mlx-swift", "pinned": "branch main (pre-tag)" },
-    { "id": "MLX3DRuntime", "kind": "remote-package", "path": "(SwiftPM) mlx-3d-runtime-swift", "url": "https://github.com/signalnotnoise/mlx-3d-runtime-swift", "pinned": "branch main (pre-tag)" },
+    { "id": "FLiToRuntime", "kind": "remote", "url": "https://github.com/signalnotnoise/flito-mlx-swift", "pinned": "0.1.0" },
+    { "id": "mlx-swift", "pinned": "0.33.1", "kind": "remote", "url": "https://github.com/ml-explore/mlx-swift" },
+    { "id": "ShapERuntime", "kind": "remote-package", "path": "(SwiftPM) shap-e-mlx-swift", "url": "https://github.com/signalnotnoise/shap-e-mlx-swift", "pinned": "0.4.0" },
+    { "id": "MLX3DRuntime", "kind": "remote-package", "path": "(SwiftPM) mlx-3d-runtime-swift", "url": "https://github.com/signalnotnoise/mlx-3d-runtime-swift", "pinned": "0.3.0" },
     { "id": "RealityKitContent", "kind": "local", "path": "Packages/RealityKitContent" }
   ],
   "invariants": [
+    { "id": "flito-splats", "text": "Mac FLiTo accepts images only. Its temporary Gaussian snapshot and PLY export stay outside mesh history and pins." },
     { "id": "local-mcp", "text": "Mac MCP is opt-in per studio, with separate screenshot, Shap-E text generation, image generation and local export permissions. Unpinned viewport edits preserve history, source meshes and pins. New Scene requires a single studio and local confirmation before clearing records and pins." },
     { "id": "pins-are-queue", "text": "Generate fills empty pins only. Retry is same prompt + new seed, not a re-plan." },
     { "id": "no-pose", "text": "Do not LLM-pose or lock-rotate meshes. Plant at pin; keep Shap-E rotation. Pin y is height." },
@@ -33,6 +35,15 @@
     { "id": "triposr-image-only", "text": "TripoSR is image-to-3D only. Mac, iOS and visionOS pickers force image mode. Each platform retains the source photo for cutout and creates one output record; text, Compile, and pin scenes always run on Shap-E." }
   ],
   "nodes": [
+    { "id": "GaussianViewport", "type": "ui", "path": "Mesquette/macOS/GaussianRenderer.swift", "summary": "MTKView canvas with on-demand orbit, zoom and reset." },
+    { "id": "GaussianRenderer", "type": "viewport", "path": "Mesquette/macOS/GaussianRenderer.swift", "summary": "Metal pipelines, buffers, Z-up orbit camera and indirect Gaussian drawing." },
+    { "id": "GaussianShaders", "type": "viewport", "path": "Mesquette/macOS/Gaussian.metal", "summary": "Project ellipses, evaluate SH through degree 3, bin depth and blend back to front." },
+    { "id": "MacContentView", "type": "ui", "path": "Mesquette/macOS/MacContentView.swift", "summary": "Window switches between retained mesh scene and Metal preview." },
+    { "id": "FLiToControls", "type": "ui", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Image-only sidebar and PLY export." },
+    { "id": "FLiToStudio", "type": "state", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Mac photo, optional cutout, bundled model and generation controls." },
+    { "id": "GaussianObject", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "SplatPreview.Object contains immutable source arrays, UUID, position and uniform scale." },
+    { "id": "SplatPreview", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Combines transformed objects for PLY export and Metal preview." },
+    { "id": "FLiToStudioTests", "type": "test", "path": "MesquetteTests/FLiToStudioTests.swift", "summary": "Routing, missing weights, color and optional real PLY round trip." },
     { "id": "StudioMCPServer", "type": "service", "path": "Mesquette/macOS/StudioMCPServer.swift", "summary": "StudioMCPControl wraps permission and error text, shows the verbatim URL for the per-window loopback HTTP listener, and optionally writes/clears a user-selected 0600 token file via StudioMCPTokenFile app-scoped bookmark. Manages token and capture permission." },
     { "id": "StudioMCPTools", "type": "viewport", "path": "Mesquette/macOS/StudioMCPTools.swift", "summary": "MCP JSON-RPC, locally confirmed in-place scene reset, session jobs, ViewportPart snapshot exports, scene queries, undoable viewport edits, camera and viewport PNG." },
     { "id": "StudioMCPTests", "type": "test", "path": "MesquetteTests/StudioMCPTests.swift", "summary": "Authenticated HTTP, New Scene consent, token file 0600 write/clear and error isolation, image upload and model routing, transformed world bounds, replacement and viewport export tests." },
@@ -81,6 +92,25 @@
     { "id": "AssetDownloader", "type": "extension", "path": "AssetDownloader/BackgroundDownloadHandler.swift", "summary": "Background Assets StoreDownloaderExtension." }
   ],
   "edges": [
+    { "from": "FLiToStudio", "to": "HFBundleDownloader", "rel": "verifies-in-place" },
+    { "from": "SplatPreview", "to": "GaussianObject", "rel": "composes" },
+    { "from": "StudioMCPTools", "to": "FLiToStudio", "rel": "submits-permitted-image-jobs-and-arranges-objects" },
+    { "from": "StudioMCPTools", "to": "GaussianViewport", "rel": "orbits-resets-and-captures-with-permission" },
+    { "from": "StudioMCPTools", "to": "SplatPreview", "rel": "exports-ply-with-permission" },
+    { "from": "FLiToStudioTests", "to": "StudioMCPTools", "rel": "tests" },
+    { "from": "GaussianViewport", "to": "GaussianRenderer", "rel": "draws-with" },
+    { "from": "GaussianRenderer", "to": "GaussianShaders", "rel": "dispatches" },
+    { "from": "FLiToStudioTests", "to": "GaussianRenderer", "rel": "tests" },
+    { "from": "FLiToStudioTests", "to": "HFBundleDownloader", "rel": "tests" },
+    { "from": "MacChatPanel", "to": "FLiToControls", "rel": "presents" },
+    { "from": "FLiToControls", "to": "FLiToStudio", "rel": "controls" },
+    { "from": "MacContentView", "to": "FLiToStudio", "rel": "owns" },
+    { "from": "MacContentView", "to": "Mac3DPreview", "rel": "suspends-for-splats" },
+    { "from": "MacContentView", "to": "GaussianViewport", "rel": "presents" },
+    { "from": "FLiToStudio", "to": "AppModel", "rel": "marks-busy" },
+    { "from": "FLiToStudio", "to": "GenerationSessionStore", "rel": "requests-splats" },
+    { "from": "FLiToStudio", "to": "SplatPreview", "rel": "displays" },
+    { "from": "FLiToStudioTests", "to": "SplatPreview", "rel": "tests" },
     { "from": "Mac3DPreview", "to": "StudioMCPServer", "rel": "attaches-coordinator" },
     { "from": "StudioMCPServer", "to": "StudioMCPTools", "rel": "dispatches" },
     { "from": "StudioMCPTools", "to": "Mac3DPreviewCoordinator", "rel": "controls" },
@@ -140,6 +170,7 @@
     { "from": "ViewportStatsTests", "to": "ViewportStats", "rel": "tests" }
   ],
   "flows": [
+    { "id": "mac-flito", "primary": false, "steps": ["Select FLiTo to switch the main viewport to Metal, choose a photo and verify flito-1step-mlx from Mac Debug app resources", "Generate BF16 splats via MLX3DSession and evict the model", "Append objects by UUID, arrange them and inspect four permitted Metal views, then export world-space PLY"] },
     { "id": "mac-mcp", "primary": false, "steps": ["Enable MCP in the Mac studio", "Authenticate local POST", "Validate tool and live scene", "For createScene await local approval and any USDZ save before retiring the viewport and clearing history and pins", "Read bounds, edit unpinned nodes with undo, control camera or separately authorize capture, Shap-E text jobs, Shap-E or TripoSR image jobs or local snapshot exports"] },
     {
       "id": "image-generation",
@@ -194,7 +225,7 @@
   "verify": {
     "macMCP": "xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests",
     "macBuild": "DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild -scheme Mesquette -destination 'platform=macOS,arch=arm64' build",
-    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (124 tests including StudioMCPTests, ViewportStatsTests, ModelSelectionTests and MeshExporterTests.testUSDZExport); visionOS build-for-testing compiles.",
+    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (132 tests including FLiToStudioTests, StudioMCPTests, ViewportStatsTests, ModelSelectionTests and MeshExporterTests.testUSDZExport); visionOS build-for-testing compiles.",
     "doNot": "Do not score Shap-E mesh quality in CI."
   }
 }

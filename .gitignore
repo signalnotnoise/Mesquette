@@ -48,3 +48,6 @@ runtime_bundle/
 *.onnx
 *.mlmodel
 *.mlpackage
+
+# Local FLiTo research bundle (Mac Debug only)
+/Mesquette/flito-1step-mlx/

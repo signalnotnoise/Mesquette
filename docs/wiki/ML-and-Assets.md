@@ -1,18 +1,25 @@
 # ML & Assets
 
-Model loading, weights provenance, and image preparation for both backends.
+Model loading, weights provenance, and image preparation for mesh and Gaussian generation.
 Pipeline/stage topology: [`docs/knowledge-graph.md`](../knowledge-graph.md) §9;
-upstream runtime behavior belongs to apple-mlx-foundations, not this repo.
+upstream inference lives in the remote Swift packages.
 
-## Purpose & Boundary
+## FLiTo on Mac
+
+Selecting FLiTo in Create switches the main viewport to Metal. SceneKit keeps its coordinator but suspends display and disconnects viewport tools until a mesh model is selected. The Mac Debug app bundles the local converted weights for `MLX3DSession.imageToGaussians`. The window can use the original selected photo or load a new image. Transparent input is preserved by default. Optional foreground removal uses the runtime’s strict cutout policy.
+
+Xcode copies the Git-ignored `Mesquette/flito-1step-mlx/` folder into Mac Debug resources. The window reads the signed resources directly, verifying the pinned manifest and all ten SHA-256 digests off the main actor once per window. This local research setup avoids downloading unpublished weights or duplicating them in Caches. Remove the ignored directory and rebuild to omit FLiTo. The picker omits FLiTo when the bundled configuration is absent. Release builds exclude the model.
+
+The session loads BF16 weights and evicts the model after each job. The window retains immutable object snapshots and UUIDs. Each selected image or permitted MCP image submission adds one object. A single combined array lets the existing Metal sorter order splats across object boundaries. Position and positive uniform scale apply to centers, and scale also applies to the Gaussian radii. The source quaternions, opacity and directional colors remain unchanged. Rendering and PLY export use the same transform path. Scene edits rebuild buffers off the main actor and publish only on success. A four-million-splat limit bounds combined allocations. Failed or cancelled additions leave the previous scene intact. The Mac Metal preview projects rotated scales into screen-space ellipses and evaluates spherical harmonics through degree three as the camera moves. A GPU histogram orders visible splats into 65,536 depth bins for back-to-front alpha blending. Ordering within a bin is approximate. The viewport redraws on demand. Export writes the full binary Gaussian PLY, including scale, orientation, opacity and harmonics. Keeping both previews in a window preserves mesh edits and avoids rerunning inference on model switches. It retains the splat buffers until the preview is cleared, replaced or the window closes. The mesh and Gaussian cameras are independent. The MCP listener follows the selected viewport. Gaussian screenshots are permission-gated offscreen Metal renders with asynchronous GPU completion and PNG encoding. The MCP client can request four 768-pixel views in sequence for inspection with screenshot permission. The client decides how to arrange objects. PLY export uses the existing local export permission and job status flow.
+
+## Mesh generation
 
 - Owns: getting verified weights on disk, constructing runtimes exactly
   once, GPU-stream lifecycle, and turning user images into each backend's
   expected input (`GenerationSessionStore`, `HFBundleDownloader`,
   `RuntimeAssetLocator`, `ImageBackgroundRemoval`).
-- Does not own: sampling math or mesh extraction (vendored
-  `ShapERuntime`/`TripoSRRuntime` — never patch them here; move the
-  submodule pin), prompt planning (Director), or rendering (3D & Export).
+- Does not own: sampling math or mesh extraction (remote
+  `ShapERuntime` and `TripoSRRuntime` packages), prompt planning (Director), or rendering (3D & Export).
 - Two backends, two stores, one shared contract: callers get a ready
   runtime or a thrown error; loads are cached, failures are not.
 - Platform split is only in *delivery*: Background Assets is the signed

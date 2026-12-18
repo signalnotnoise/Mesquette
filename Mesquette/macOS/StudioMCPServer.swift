@@ -121,6 +121,8 @@ final class StudioMCPTokenFile {
 /// run on .main so revoking access and applying a command are serialized.
 @MainActor @Observable
 final class StudioMCPServer {
+    @ObservationIgnored weak var splats: FLiToStudio?
+    @ObservationIgnored var capturingSplats = false
     @ObservationIgnored weak var coordinator: Mac3DPreviewView.Coordinator?
     private var listener: NWListener?
     @ObservationIgnored private var clients: [ObjectIdentifier: NWConnection] = [:]
@@ -141,6 +143,8 @@ final class StudioMCPServer {
     var newSceneStatus = "idle"
     var requestingScene: Bool { newSceneStatus == "pending" || newSceneStatus == "saving" }
     var allowExport = false
+    @ObservationIgnored var splatJobs: [UUID: JSON] = [:]
+    @ObservationIgnored var activeSplatJob: UUID?
     @ObservationIgnored var imageJobs: Set<UUID> = []
     @ObservationIgnored private var buffers: [ObjectIdentifier: Data] = [:]
     var allowImageGeneration = false
@@ -214,6 +218,8 @@ final class StudioMCPServer {
         exports.removeAll()
         allowImageGeneration = false
         imageJobs.removeAll()
+        splatJobs.removeAll()
+        activeSplatJob = nil
         buffers.removeAll()
         allowGeneration = false
         jobs.removeAll()
@@ -275,12 +281,13 @@ final class StudioMCPServer {
 
     private func receive(_ client: NWConnection) {
         client.receive(minimumIncompleteLength: 1, maximumLength: 262144) { [weak self, weak client] bytes, _, done, error in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 guard let self, let client, self.clients[ObjectIdentifier(client)] != nil else { return }
                 guard let bytes, error == nil else { self.close(client); return }
                 let key = ObjectIdentifier(client)
                 self.buffers[key, default: Data()].append(bytes)
-                if let (status, body) = self.response(to: self.buffers[key] ?? Data()) {
+                if let (status, body) = await self.response(to: self.buffers[key] ?? Data()) {
+                    guard self.clients[key] != nil else { return }
                     self.buffers[key] = nil
                     let header = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                     client.send(content: Data(header.utf8) + body, completion: .contentProcessed { [weak self, weak client] _ in
@@ -301,7 +308,7 @@ final class StudioMCPServer {
     }
 
     // Accept a single bounded, length-delimited POST. No streaming GET or sessions.
-    func response(to data: Data) -> (String, Data)? {
+    func response(to data: Data) async -> (String, Data)? {
         let bad = ("400 Bad Request", Data())
         guard let split = data.range(of: Data("\r\n\r\n".utf8)) else {
             return data.count > 8192 ? bad : nil
@@ -328,7 +335,7 @@ final class StudioMCPServer {
         let body = data[split.upperBound...]
         guard body.count >= length else { return nil }
         guard body.count == length else { return bad }
-        return rpc(body)
+        return await rpc(body)
     }
 }
 
@@ -385,7 +392,7 @@ struct StudioMCPControl: View {
                     Text("Clients can start or cancel their own text generations. Results appear in history and use local GPU memory.")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("Allow image-to-3D generation", isOn: $server.allowImageGeneration)
-                    Text("Clients can submit images to Shap-E or TripoSR. Model weights may download on first use.")
+                    Text("Clients can submit images to Shap-E, TripoSR or the selected FLiTo scene. Model weights may download on first use.")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("Allow local model and scene exports", isOn: $server.allowExport)
                     Toggle("Allow viewport screenshots", isOn: $server.allowScreenshots)

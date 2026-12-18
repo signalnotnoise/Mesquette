@@ -295,7 +295,8 @@ class AppModel {
         placementPins.removeAll()
     }
 
-    var isDirectorBusy: Bool { isGenerating || isCompiling || isInventing }
+    var isGeneratingSplats = false
+    var isDirectorBusy: Bool { isGenerating || isCompiling || isInventing || isGeneratingSplats }
 
     var canCompile: Bool {
         inputMode == .text
@@ -326,10 +327,8 @@ class AppModel {
         key: String = "Mesquette.generationModel"
     ) -> MLX3DBackend {
         switch defaults.string(forKey: key) {
-        case "triposr": return .tripoSR
-        case "shap-e": return .shapE
-        case let raw?: return MLX3DBackend(rawValue: raw) ?? .shapE
-        case nil: return .shapE
+        case "triposr", "tripoSR": return .tripoSR
+        default: return .shapE  // Only mesh backends belong in the mesh picker.
         }
     }
 

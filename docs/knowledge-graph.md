@@ -45,6 +45,7 @@ Mac, iPhone, iPad and visionOS share image settings for Shap-E and image-only Tr
 13. **Pin ownership is two-sided.** Unbind only if that pin still belongs to the record being removed.
 14. **TripoSR is image-only.** The model picker forces image input; text prompts, Compile, and pin scenes always run on Shap-E. TripoSR single-image generation goes through `MLX3DSession` (mlx-3d-runtime-swift) and must be fed `ImageBackgroundRemoval.foregroundCutout` (alpha crop + adjustable square padding, 85% fill by default) — never the white Shap-E composite, which TripoSR meshes as a slab. Vision masks are Float32 (`L00f`) on current OSes.
 15. **Mac MCP is opt-in.** Explicit entity edits affect only unpinned viewport nodes. Preserve source geometry, history exports and pin ownership. Require separate permissions for screenshots, Shap-E text generation, image generation and local viewport exports. Only a local New Scene confirmation can clear history and pins.
+16. **FLiTo is image-only.** Its Mac window owns a temporary Gaussian result and exports PLY separately from mesh history, pins and mesh export.
 
 ---
 
@@ -66,10 +67,10 @@ AssetPacks/                    shap-e-text (essential), shap-e-image (prefetch)
 runtime_bundle/                NOT a build input anymore. Asset-pack packaging workspace only (scripts/fetch-weights.sh), gitignored
 Packages/RealityKitContent     visionOS table scene
 MesquetteTests/            unit tests (macOS + visionOS; run on macOS)
-(no Vendor/ — runtimes are remote SwiftPM packages: mlx-3d-runtime-swift, shap-e-mlx-swift, triposr-mlx-swift)
+(no Vendor/ — runtimes are remote SwiftPM packages: mlx-3d-runtime-swift, shap-e-mlx-swift, triposr-mlx-swift, flito-mlx-swift)
 ```
 
-External packages (all remote, branch `main` until first tags): `mlx-3d-runtime-swift` (`MLX3DRuntime` session + `Mesh`), `shap-e-mlx-swift` (`ShapERuntime` types/runtime), `triposr-mlx-swift` (transitive), `mlx-swift` 0.31.3. Never point the Xcode project at a local foundations checkout — fix runtime bugs upstream in those repos.
+The project resolves remote Swift packages MLX3DRuntime 0.3.0, ShapERuntime 0.4.0, TripoSR 0.2.0, FLiToRuntime 0.1.0 and MLX Swift 0.33.1. Keep runtime fixes upstream.
 
 ---
 
@@ -141,6 +142,29 @@ flowchart LR
 ```
 
 ---
+
+### Gaussian generation on Mac
+
+The preview camera starts on +X and orbits around FLiTo’s vertical Z axis. Each object keeps its original splats. The preview and combined PLY apply the same Z-up translations and uniform scales.
+
+```mermaid
+flowchart LR
+  MacChatPanel --> FLiToControls --> FLiToStudio
+  MacContentView --> FLiToStudio
+  MacContentView -->|suspend while showing splats| Mac3DPreview
+  MacContentView --> GaussianViewport
+  FLiToStudio -->|verify hashes in place| HFBundleDownloader
+  FLiToStudio -->|photo and bundled model URL| GenerationSessionStore
+  GenerationSessionStore -->|BF16, optional cutout| FLiToRuntime
+  FLiToRuntime -->|CPU snapshot| SplatPreview
+  SplatPreview --> GaussianObject[Object snapshots and transforms]
+  GaussianObject --> GaussianRenderer
+  GaussianRenderer --> GaussianShaders[Gaussian.metal]
+  GaussianShaders --> GaussianViewport
+  SplatPreview --> GaussianPLY
+```
+
+Only Mac Debug embeds the Git-ignored `Mesquette/flito-1step-mlx/` folder. The picker shows FLiTo only with a bundled config. Switching to Metal hides the mesh scene and detaches its MCP coordinator. Switching back restores it and preserves the Gaussian preview. The studio marks the director busy while generating. The session evicts FLiTo weights on completion or failure. Save the result before clearing the preview or closing the window.
 
 ### Image generation
 
@@ -239,7 +263,7 @@ Do not silently treat this as the pin path. Rewriting only `DirectorSystemPrompt
 |---|---|
 | Weights | Shap-E **text300m** + CLIP ViT-L/14 77 tokens. Image pipeline (`clip_vision`, `image300m`) on first image generate |
 | Debug | No weights in the app (88 MB). First launch: `HFBundleDownloader` snapshot-downloads HF `signalNotNoise/shap-e-mlx` @ `d71f70a` (v0.1.0) into `Caches/huggingface`, SHA-256 verified + stamped for offline reuse. `scripts/fetch-weights.sh` remains only to stage `runtime_bundle/` for asset-pack packaging |
-| Release | Background Assets: `shap-e-text` essential, `shap-e-image` prefetch; HF fallback if packs unavailable. Never touch Background Assets without a team ID — `AssetPackManager` traps (does not throw) in ad-hoc builds; `RuntimeAssetLocator.hasTeamIdentifier` gates it (macOS: SecCode signing info; iOS/visionOS: embedded provisioning profile). Runtime pins: mlx-3d-runtime-swift 0.1.1, shap-e 0.1.0, triposr 0.1.0 |
+| Release | Background Assets: `shap-e-text` essential, `shap-e-image` prefetch; HF fallback if packs unavailable. Never touch Background Assets without a team ID — `AssetPackManager` traps (does not throw) in ad-hoc builds; `RuntimeAssetLocator.hasTeamIdentifier` gates it (macOS: SecCode signing info; iOS/visionOS: embedded provisioning profile). Runtime pins are listed in §3 |
 | Load | `GenerationSessionStore` actor over `MLX3DSession`. iOS evicts the previous backend on Shap-E/TripoSR switches. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
 | GPU | `MLXForegroundGPU` binds Metal on main after the app is active |
 | Preview | `RuntimeLaunchContext.isXcodePreview` skips MLX (PreviewShell abort) |
@@ -276,6 +300,9 @@ flowchart LR
   StudioMCPControl --> StudioMCPServer
   Client -->|Local authenticated POST| StudioMCPServer
   StudioMCPServer --> StudioMCPTools
+  StudioMCPTools -->|Permitted sequential images and scene edits| FLiToStudio
+  StudioMCPTools -->|Orbit, reset, permitted single and four-view PNG| GaussianViewport
+  StudioMCPTools -->|Permitted PLY| SplatPreview
   StudioMCPTools -->|Camera and undoable edits| Mac3DPreviewCoordinator
   StudioMCPTools -->|Locally confirmed New Scene| AppModel
   StudioMCPTools -->|Bounds| SceneKitStudio
@@ -290,7 +317,7 @@ MacContentView owns the listener. Mac3DPreviewView supplies its live coordinator
 
 Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for loopback, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
 
-Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'` (124 tests). visionOS build-for-testing also compiles. **Verified compile path:**
+Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'` (132 tests). visionOS build-for-testing also compiles. **Verified compile path:**
 
 ```
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
@@ -299,6 +326,7 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 
 | Test file | Covers |
 |---|---|
+| `FLiToStudioTests` | Unpublished and untrusted bundles, MCP scene edits, four-view inspection, screenshot permissions, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
 | `PinFillTests` | Bind/unbind, Yorkshire cast, 6 vs 21 leftover, identity, lantern height, amber bottle, pinIndex extras, extras slider max 15 |
 | `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model switching, original photo selection, parameter snapshots, runtime options and independent resets |
 | `ImageBackgroundRemovalTests` | TripoSR foreground prep: alpha bounds, square-canvas 0.85 ratio |
@@ -355,6 +383,10 @@ iOS/PhotoImportControls.swift (PhotoImportControls, SinglePhotoPicker)
 GenerationRecord.swift (TripoSettings)
 macOS/MacContentView.swift
 macOS/MacChatPanelView.swift
+macOS/FLiToStudio.swift (FLiToStudio, FLiToControls, SplatPreview, SplatPreview.Object)
+macOS/GaussianRenderer.swift (GaussianRenderer, GaussianViewport, Canvas)
+macOS/Gaussian.metal (GaussianShaders)
+../MesquetteTests/FLiToStudioTests.swift
 macOS/Mac3DPreviewView.swift
 macOS/SceneKitStudio.swift
 macOS/Mac3DPreviewCoordinator.swift

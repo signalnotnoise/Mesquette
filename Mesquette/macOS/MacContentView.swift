@@ -14,6 +14,7 @@ struct MacContentView: View {
     @State private var resetTrigger  = 0
     @State private var cameraView: StudioCameraRig.View = .orbit
     @State private var isInspectorVisible = true
+    @State private var splats = FLiToStudio()
     @State private var mcp = StudioMCPServer()
     @State private var isPinning = false
     @State private var stats = ViewportStatsModel()
@@ -48,7 +49,8 @@ struct MacContentView: View {
                     },
                     shadingMode:   model.shadingMode,
                     mcp: mcp,
-                    showStats:     isStatsVisible,
+                    suspended: splats.isSelected,
+                    showStats:     isStatsVisible && !splats.isSelected,
                     isGenerating:  model.isGenerating,
                     stats:         stats
                 )
@@ -62,6 +64,7 @@ struct MacContentView: View {
                 .onAppear {
                     model.macStudios.insert(ObjectIdentifier(mcp))
                     mcp.appModel = model
+                    mcp.splats = splats
                     mcp.viewModel = viewModel
                     stats.setActive(isStatsVisible)
                 }
@@ -71,7 +74,7 @@ struct MacContentView: View {
                     stats.setActive(false)
                 }
                 .onChange(of: isStatsVisible) { _, active in
-                    stats.setActive(active)
+                    stats.setActive(active && !splats.isSelected)
                 }
                 .overlay(alignment: .bottomLeading) {
                     if isPinning || !model.placementPins.isEmpty {
@@ -81,34 +84,57 @@ struct MacContentView: View {
                     }
                 }
 
-                // Viewport toolbar — stay inside the 3D pane, above the splitter.
-                viewportToolbar
-                    .zIndex(2)
+                // Retain the mesh coordinator and its viewport-only edits while hidden.
+                .opacity(splats.isSelected ? 0 : 1)
+                .allowsHitTesting(!splats.isSelected)
+                .accessibilityHidden(splats.isSelected)
 
-                // Performance HUD & generation progress overlay
-                if isStatsVisible || model.isGenerating {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if isStatsVisible {
-                            ViewportStatsHUD(snapshot: stats.snapshot)
-                                .transition(.opacity)
-                        }
-                        if model.isGenerating {
-                            generatingOverlay
+                if splats.isSelected {
+                    ZStack {
+                        Color.mqViewport
+                        if let renderer = splats.renderer {
+                            GaussianViewport(renderer: renderer, studio: splats, failure: $splats.failure)
+                        } else if splats.job != nil {
+                            ProgressView(splats.phase)
+                        } else {
+                            ContentUnavailableView("Gaussian preview", systemImage: "circle.hexagongrid.fill",
+                                description: Text("Choose an image and generate splats to preview it here."))
                         }
                     }
-                    .padding(.top, 12)
-                    .padding(.leading, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: .topLeading)
-                    .animation(.easeInOut(duration: 0.15), value: isStatsVisible)
-                    .zIndex(2)
+                    .overlay(alignment: .bottomTrailing) {
+                        StudioMCPControl(server: mcp).padding(12)
+                    }
+                } else {
+                    // Viewport toolbar — stay inside the 3D pane, above the splitter.
+                    viewportToolbar
+                        .zIndex(2)
+
+                    // Performance HUD & generation progress overlay
+                    if isStatsVisible || model.isGenerating {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if isStatsVisible {
+                                ViewportStatsHUD(snapshot: stats.snapshot)
+                                    .transition(.opacity)
+                            }
+                            if model.isGenerating {
+                                generatingOverlay
+                            }
+                        }
+                        .padding(.top, 12)
+                        .padding(.leading, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .topLeading)
+                        .animation(.easeInOut(duration: 0.15), value: isStatsVisible)
+                        .zIndex(2)
+                    }
                 }
             }
 
             if isInspectorVisible {
                 MacChatPanelView(
                     appModel: model,
-                    isHistoryVisible: $isHistoryVisible
+                    isHistoryVisible: $isHistoryVisible,
+                    splats: splats
                 ) {
                     if model.inputMode == .text && model.usesPlacementPins && model.generationModel == .shapE {
                         viewModel.generateAtPins(appModel: model)
@@ -130,6 +156,11 @@ struct MacContentView: View {
                 .clipped()
                 .background(Color.mqSurface)
             }
+        }
+        .onDisappear { splats.job?.cancel() }
+        .onChange(of: splats.isSelected) { _, selected in
+            stats.setActive(isStatsVisible && !selected)
+            if selected { isPinning = false }
         }
         .disabled(mcp.newSceneStatus == "saving")
         .overlay {

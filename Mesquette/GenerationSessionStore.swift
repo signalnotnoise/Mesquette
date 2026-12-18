@@ -11,6 +11,9 @@ import Foundation
 import Metal
 import MLX
 import MLX3DRuntime
+#if os(macOS)
+import FLiToRuntime
+#endif
 import ShapERuntime
 #if canImport(UIKit)
 import UIKit
@@ -354,6 +357,33 @@ actor GenerationSessionStore {
         )
         return Self.meshResult(from: mesh)
     }
+
+    #if os(macOS)
+    func gaussianSplats(image: CGImage, bundle: URL, cutout: Bool,
+                        progress: @escaping @Sendable (String) -> Void) async throws -> GaussianSplats {
+        guard FileManager.default.fileExists(atPath: bundle.appendingPathComponent("config.json").path) else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [
+                NSLocalizedDescriptionKey: "The FLiTo model is missing config.json."
+            ])
+        }
+        await MLXForegroundGPU.prepare()
+        try Task.checkCancellation()
+        let key = MLX3DModelKey.flito(modelBundleURL: bundle, precision: .bfloat16)
+        // Drop the large model after each job. The preview only needs the CPU snapshot.
+        do {
+            let result = try await session.imageToGaussians(
+                cgImage: image, modelBundleURL: bundle,
+                options: .init(generation: .init(precision: .bfloat16), applyForegroundCutout: cutout)
+            ) { progress($0.phase) }
+            try Task.checkCancellation()
+            await session.evict(key)
+            return result
+        } catch {
+            await session.evict(key)
+            throw error
+        }
+    }
+    #endif
 
     // MARK: - Mesh conversion
 

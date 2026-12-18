@@ -17,6 +17,7 @@
 		93A4707A2F9921FC00662A91 /* bpe_simple_vocab_16e6.txt.gz in Resources */ = {isa = PBXBuildFile; fileRef = 93A470792F9921FC00662A91 /* bpe_simple_vocab_16e6.txt.gz */; };
 		B0A5E70A2F8DA96D002518F6 /* AssetDownloader.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0A5E7012F8DA96D002518F6 /* AssetDownloader.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C7F00D132FA2CB950050C230 /* MLX3DRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = C7F00D122FA2CB950050C230 /* MLX3DRuntime */; };
+		F1170D132FA2CB950050C230 /* FLiToRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = F1170D122FA2CB950050C230 /* FLiToRuntime */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -81,6 +82,9 @@
 			exceptions = (
 				933ABE202F8DA96E002518F6 /* Exceptions for "Mesquette" folder in "Mesquette" target */,
 			);
+			explicitFolders = (
+				"flito-1step-mlx",
+			);
 			path = Mesquette;
 			sourceTree = "<group>";
 		};
@@ -104,6 +108,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F1170D132FA2CB950050C230 /* FLiToRuntime in Frameworks */,
 				C7F00D132FA2CB950050C230 /* MLX3DRuntime in Frameworks */,
 				933ABE3A2F8DA9F7002518F6 /* ShapERuntime in Frameworks */,
 				933ABE372F8DA9CB002518F6 /* MLXNN in Frameworks */,
@@ -191,6 +196,7 @@
 				933ABE342F8DA9CB002518F6 /* MLXLinalg */,
 				933ABE362F8DA9CB002518F6 /* MLXNN */,
 				933ABE392F8DA9F7002518F6 /* ShapERuntime */,
+				F1170D122FA2CB950050C230 /* FLiToRuntime */,
 				C7F00D122FA2CB950050C230 /* MLX3DRuntime */,
 			);
 			productName = Mesquette;
@@ -276,6 +282,7 @@
 			packageReferences = (
 				933ABE2D2F8DA9CB002518F6 /* XCRemoteSwiftPackageReference "mlx-swift" */,
 				933ABE382F8DA9F7002518F6 /* XCRemoteSwiftPackageReference "shap-e-mlx-swift" */,
+				F1170D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "flito-mlx-swift" */,
 				C7F00D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "mlx-3d-runtime-swift" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -375,6 +382,8 @@
 				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
 				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
+				EXCLUDED_SOURCE_FILE_NAMES = "flito-1step-mlx";
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "$(TARGET_NAME)/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Mesquette;
@@ -431,7 +440,10 @@
 				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
 				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
 				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
-				EXCLUDED_SOURCE_FILE_NAMES = runtime_bundle;
+				EXCLUDED_SOURCE_FILE_NAMES = (
+					runtime_bundle,
+					"flito-1step-mlx",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "$(TARGET_NAME)/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Mesquette;
@@ -774,7 +786,7 @@
 			repositoryURL = "https://github.com/ml-explore/mlx-swift";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.31.3;
+				minimumVersion = 0.33.1;
 			};
 		};
 		933ABE382F8DA9F7002518F6 /* XCRemoteSwiftPackageReference "shap-e-mlx-swift" */ = {
@@ -782,12 +794,20 @@
 			repositoryURL = "https://github.com/signalnotnoise/shap-e-mlx-swift";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.1.0;
+				minimumVersion = 0.4.0;
 			};
 		};
 		C7F00D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "mlx-3d-runtime-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/signalnotnoise/mlx-3d-runtime-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.3.0;
+			};
+		};
+		F1170D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "flito-mlx-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/signalnotnoise/flito-mlx-swift";
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 0.1.0;
@@ -834,6 +854,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = C7F00D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "mlx-3d-runtime-swift" */;
 			productName = MLX3DRuntime;
+		};
+		F1170D122FA2CB950050C230 /* FLiToRuntime */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F1170D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "flito-mlx-swift" */;
+			productName = FLiToRuntime;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
