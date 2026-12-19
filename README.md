@@ -102,7 +102,9 @@ and run `scripts/check-knowledge-graph.sh` — see [AGENTS.md](AGENTS.md).
 
 ## Local MCP director on Mac
 
-Click **MCP** in the lower right of the viewport, enable local control and choose **Copy session token**. Only one window can own port 8765. The server is off by default. Turning it off or closing the studio revokes the token and the separate screenshot, text generation, image generation and export permissions. Jobs already submitted may finish. Session job IDs expire on disconnect.
+See the [MCP reference](docs/MCP.md) for all 23 tools, viewport compatibility, permissions, JSON examples, troubleshooting and Codex and Ollama workflows.
+
+Click **MCP** in the lower right of the viewport, enable local control and choose **Copy session token**. Only one window can own port 8765. The server is off by default. Turning it off or closing the studio revokes the token and the separate screenshot, text generation, image generation and export permissions. Jobs already submitted may finish. Session job IDs expire when the listener stops. Switching viewports preserves access to existing jobs with their original permissions.
 
 For Codex CLI, register the endpoint once.
 
@@ -129,7 +131,7 @@ T3 project registration uses `http://127.0.0.1:8765/mcp` with the Authorization 
 | `createScene` | No arguments. Requests local confirmation to clear the current window. Poll `getScene.newSceneStatus` for `created`, `cancelled` or `failed` after `pending` or `saving`. |
 | `getScene` | `sceneId`, `newSceneStatus`, camera and visible entities with UUIDs, pin status, positions, Euler angles and bounds. Prompts are omitted. |
 | `getSceneSize` | World min, max and size of model bounds, or `{"empty":true}`. |
-| `placeEntity` | `id`, `position` as world [x,y,z], Y up. |
+| `placeEntity` | `id`, `position` as world [x,y,z], Y up for meshes and Z up for FLiTo. |
 | `rotateOnXEntity`, `rotateOnYEntity` | `id`, absolute `degrees` in −360…360. |
 | `moveCamera` | `eye` and `target` as world [x,y,z]. Returns actual values after camera limits. |
 | `frameScene` | Fit the camera to the models. |
@@ -141,8 +143,11 @@ T3 project registration uses `http://127.0.0.1:8765/mcp` with the Authorization 
 | `exportEntity`, `exportScene` | Enable local exports. Supply `format` (`usdz` or `obj`) and for an entity its `id`. Exports one flattened world-space mesh including visible copies, excluding studio fixtures. USDZ supports baked color. OBJ uses one average material. |
 | `getExportStatus` | Poll with `jobId`. Returns the unique local file path and optional MTL path in the app's Application Support/Mesquette/Exports directory. No caller-supplied paths. |
 | `takeScreenshot` | PNG of the active viewport. Gaussian captures use the current camera and a maximum edge of 1,600 pixels. Enable **Allow viewport screenshots** separately. |
+| `orbitGaussianCamera` | FLiTo only. Absolute `yaw` (−360…360°), `pitch` (−88.8…88.8°) and `zoom` (0.3…6). Optional boolean `skybox` toggles dusk. |
+| `inspectGaussianScene` | FLiTo only. No arguments. Requires screenshot permission. Returns four labeled PNGs without moving the camera. |
+| `exportGaussianPLY` | FLiTo only. No arguments. Enable local exports and poll `getExportStatus` for the combined world-space PLY. |
 
-When FLiTo is selected locally, `getScene` reports readiness, splat count and camera. `getSceneSize` measures the bounds of splat centers in Z-up coordinates. Use `orbitGaussianCamera` with absolute `yaw` (−360…360°), `pitch` (−88.8…88.8°) and `zoom` (0.3…6). `frameScene` resets the camera. With local exports enabled, `exportGaussianPLY` saves the combined scene in world coordinates. Poll `getExportStatus` with the returned job ID. Mesh edits and scene resets stay unavailable in this mode.
+When FLiTo is selected locally, `getScene` reports readiness, splat count, skybox and camera. `getSceneSize` measures splat centers in Z-up coordinates. `frameScene` resets the camera. Mesh rotations, mesh exports and scene resets stay unavailable in this mode.
 
 **Building a Gaussian scene through MCP**
 
