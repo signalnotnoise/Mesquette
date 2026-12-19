@@ -28,6 +28,21 @@ class ContentViewModel {
     }
 
 
+    /// Bake EXIF rotation and mirroring into the pixels before storing either UIKit image.
+    @concurrent static func uprightPhoto(_ data: Data) async -> CGImage? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = metadata[kCGImagePropertyPixelWidth] as? Int,
+              let height = metadata[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
     @concurrent
     static func decodeSubmittedImage(_ encoded: String, removeBackground: Bool) async throws -> CGImage {
         try Task.checkCancellation()

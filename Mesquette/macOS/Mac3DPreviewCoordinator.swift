@@ -106,6 +106,10 @@ extension Mac3DPreviewView {
             case look
         }
 
+        var acceptsViewportInput: Bool {
+            pending != nil && scnView?.isHiddenOrHasHiddenAncestor == false
+        }
+
         func attach(to view: SCNView) {
             scnView = view
             (view as? StudioSCNView)?.cameraInput = self
@@ -131,7 +135,7 @@ extension Mac3DPreviewView {
             // ⌘Z  — undo last modification
             // ⌘⇧Z — redo
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.scnView?.window, event.window === window,
+                guard let self, self.acceptsViewportInput, let window = self.scnView?.window, event.window === window,
                       self.pending?.mcp?.requestingScene != true, event.modifierFlags.contains(.command) else { return event }
                 if event.characters == "z" && !event.modifierFlags.contains(.shift) {
                     self.undoManager.undo(); return nil
@@ -144,7 +148,7 @@ extension Mac3DPreviewView {
 
             // Option-scroll over a pin lifts it. Plain scroll stays camera zoom.
             scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                guard let self, let view = self.scnView, event.window === view.window else { return event }
+                guard let self, self.acceptsViewportInput, let view = self.scnView, event.window === view.window else { return event }
                 guard event.modifierFlags.contains(.option) else { return event }
                 let pt = view.convert(event.locationInWindow, from: nil)
                 let hits = view.hitTest(pt, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])

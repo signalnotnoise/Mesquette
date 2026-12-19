@@ -208,7 +208,7 @@ final class StudioMCPServer {
     }
 
     func stop() {
-        clearTokenFile()
+        if port != nil { clearTokenFile() }
         listener?.cancel()
         listener = nil
         port = nil

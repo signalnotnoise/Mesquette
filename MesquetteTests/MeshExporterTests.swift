@@ -1,4 +1,5 @@
 import XCTest
+import ImageIO
 import ShapERuntime
 import ModelIO
 import RealityKit
@@ -37,6 +38,21 @@ final class MeshExporterTests: XCTestCase {
         add(attachment)
         let png = try XCTUnwrap(data.range(of: Data([137, 80, 78, 71, 13, 10, 26, 10])))
         XCTAssertEqual(png.lowerBound % 64, 0)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(Data(data[png.lowerBound...]) as CFData, nil))
+        let texture = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(texture.width, 9)
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 9, height: 9, bitsPerComponent: 8,
+            bytesPerRow: 36, space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.draw(texture, in: CGRect(x: 0, y: 0, width: 9, height: 9))
+        let bytes = try XCTUnwrap(canvas.data).assumingMemoryBound(to: UInt8.self)
+        // One gutter pixel, then six intervals across the RGB triangle.
+        let middle = (3 * 9 + 3) * 4
+        for channel in 0..<3 { XCTAssertEqual(Int(bytes[middle + channel]), 85, accuracy: 1) }
+        let edge = (4 * 9 + 4) * 4
+        XCTAssertEqual(bytes[edge], 0)
+        XCTAssertEqual(Int(bytes[edge + 1]), 128, accuracy: 1)
+        XCTAssertEqual(Int(bytes[edge + 2]), 128, accuracy: 1)
         let entity = try await Entity(contentsOf: url)
         func firstModel(in node: Entity) -> ModelComponent? {
             if let model = node.components[ModelComponent.self] { return model }

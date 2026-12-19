@@ -311,6 +311,11 @@ extension StudioMCPServer {
             }
             return try text(splatJobs[id] ?? status)
         }
+        // Existing mesh jobs outlive their SceneKit coordinator.
+        if tool == .getGenerationStatus || tool == .cancelGeneration {
+            if requestingScene && tool == .cancelGeneration { throw Failure("Awaiting New Scene confirmation or save") }
+            return try text(generation(tool, args))
+        }
         if tool == .getExportStatus { return try text(export(tool, args, [:])) }
         if let studio = splats, studio.isSelected {
             return try await gaussianTool(tool, args, studio)
@@ -335,7 +340,7 @@ extension StudioMCPServer {
             return ["min": xyz(low), "max": xyz(high), "size": xyz(high - low)]
         }
         switch tool {
-        case .generateEntity, .generateBatch, .generateFromImage, .getGenerationStatus, .cancelGeneration:
+        case .generateEntity, .generateBatch, .generateFromImage:
             return try text(generation(tool, args))
         default: break
         }

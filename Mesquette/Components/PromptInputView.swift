@@ -167,16 +167,15 @@ struct PromptInputView: View {
                     pickedData = nil
                 }
                 if let data = pickedData,
-                   let uiImage = UIImage(data: data) {
+                   let cgImage = await ContentViewModel.uprightPhoto(data) {
+                    let uiImage = UIImage(cgImage: cgImage)
                     var finalImg = uiImage
-                    if let cgImage = uiImage.cgImage {
-                        do {
-                            if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
-                                finalImg = UIImage(cgImage: stripped)
-                            }
-                        } catch {
-                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .private)")
+                    do {
+                        if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
+                            finalImg = UIImage(cgImage: stripped)
                         }
+                    } catch {
+                        Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .private)")
                     }
                     await MainActor.run {
                         appModel.originalInputImage = uiImage

@@ -259,7 +259,9 @@ struct Mac3DPreviewView: NSViewRepresentable {
                     coordinator.lastMeshStamp[record.id] = stamp
                 }
                 let poseChanged = coordinator.lastTablePose[record.id] != pose
-                let scaleDrift = abs(Float(existingNode.scale.x) - scale) > 0.001
+                // Unpinned transforms belong to the viewport until the model or placement changes.
+                let pinned = record.pinID != nil || pins.contains { $0.recordID == record.id }
+                let scaleDrift = pinned && abs(Float(existingNode.scale.x) - scale) > 0.001
                 if directed, meshChanged || poseChanged || scaleDrift {
                     PlacementDebug.log(
                         "update \(record.prompt.prefix(32)) meshChanged=\(meshChanged) poseChanged=\(poseChanged) scaleDrift=\(scaleDrift) recScale=\(scale)"

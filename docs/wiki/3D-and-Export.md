@@ -48,7 +48,7 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
   `.obj` → OBJ + companion MTL, `.usdz` → ModelIO `MDLAsset`. OBJ colors
   are lossy by design: only the average albedo lands in the MTL `Kd`;
   USDZ keeps per-vertex RGB via the MDL color attribute and uses
-  `TriangleColorAtlas` to bind a PNG to the preview material for Quick Look. Share/save of OBJ
+  `TriangleColorAtlas` to bind a PNG to the preview material for Quick Look. Export samples barycentric colors on an even grid with a one-texel gutter. Dense meshes use fewer intervals to limit memory. Share/save of OBJ
   must go through `packageWavefrontExport` (store-only ZIP of OBJ+MTL).
 - **Exports use the raw mesh**, not table placement: no pin offset, scale,
   or sit is baked in. Placement lives on the record.

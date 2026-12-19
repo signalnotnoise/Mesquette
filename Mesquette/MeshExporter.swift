@@ -354,7 +354,7 @@ nonisolated enum MeshExporter {
                 SIMD3(geometry.positions[i], geometry.positions[i + 1], geometry.positions[i + 2])
             }
             let atlas = try TriangleColorAtlas.bakeVertexColorsPerTriangle(
-                positions: positions, indices: indices, colorsRGBA: colors, inset: 0.5
+                positions: positions, indices: indices, colorsRGBA: colors, forExport: true
             )
             texture = try png(atlas)
             uvData = atlas.uvs.withUnsafeBytes { Data($0) }

@@ -1,5 +1,6 @@
 #if os(macOS)
 import XCTest
+import MLX3DRuntime
 import SceneKit
 import Observation
 import Network
@@ -212,6 +213,10 @@ final class StudioMCPTests: XCTestCase {
             XCTAssertEqual(result["isError"] as? Bool ?? false, fails, name)
             return try XCTUnwrap((result["content"] as? [JSON])?.first)
         }
+        XCTAssertTrue(c.acceptsViewportInput)
+        view.isHidden = true
+        XCTAssertFalse(c.acceptsViewportInput)
+        view.isHidden = false
         let readResponse = try await call("getScene")
         let read = try XCTUnwrap(readResponse["text"] as? String)
         XCTAssertTrue(read.contains(model.id.uuidString))
@@ -323,6 +328,18 @@ final class StudioMCPTests: XCTestCase {
         await vm.generationTask?.value
         let cancelled = try await payload("getGenerationStatus", job)
         XCTAssertEqual(cancelled["status"] as? String, "cancelled")
+        let studio = FLiToStudio()
+        studio.select(.flito, appModel: app)
+        XCTAssertTrue(studio.isSelected)
+        server.splats = studio
+        server.coordinator = nil
+        let afterSwitch = try await payload("getGenerationStatus", job)
+        XCTAssertEqual(afterSwitch["status"] as? String, "cancelled")
+        server.allowGeneration = false
+        try await call("getGenerationStatus", job, fails: true)
+        server.allowGeneration = true
+        server.coordinator = c
+        server.splats = nil
         XCTAssertEqual(app.prompt, "Keep this draft")
         XCTAssertEqual(app.generationOrder.compactMap { app.generationDict[$0]?.params?.seed }, [42, 43])
         let single = try await payload("generateEntity", ["prompt": "shop"])
@@ -423,6 +440,9 @@ final class StudioMCPTests: XCTestCase {
         let firstToken = server.token
         XCTAssertFalse(firstToken.isEmpty)
         XCTAssertNil(server.tokenFileError)
+        XCTAssertEqual(try String(contentsOf: tokenURL, encoding: .utf8), "\(firstToken)\n")
+        let inactive = StudioMCPServer(tokenFile: tokenFile)
+        inactive.stop()
         XCTAssertEqual(try String(contentsOf: tokenURL, encoding: .utf8), "\(firstToken)\n")
         let attrs = try FileManager.default.attributesOfItem(atPath: tokenURL.path)
         XCTAssertEqual(attrs[.posixPermissions] as? Int, 0o600)

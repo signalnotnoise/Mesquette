@@ -65,20 +65,19 @@ struct PhotoImportControls: View {
     private func finishImport(_ data: Data?, error: Error?) async {
         defer { appModel.isProcessingImage = false }
         let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Mesquette", category: "image")
-        guard let data, let original = UIImage(data: data) else {
+        guard let data, let image = await ContentViewModel.uprightPhoto(data) else {
             if let error { logger.error("Image import failed: \(error.localizedDescription)") }
             importFailed = true
             return
         }
+        let original = UIImage(cgImage: image)
         var preview = original
-        if let image = original.cgImage {
-            do {
-                if let stripped = try await ImageBackgroundRemoval.removeBackground(from: image) {
-                    preview = UIImage(cgImage: stripped)
-                }
-            } catch {
-                logger.error("Background removal failed: \(error.localizedDescription)")
+        do {
+            if let stripped = try await ImageBackgroundRemoval.removeBackground(from: image) {
+                preview = UIImage(cgImage: stripped)
             }
+        } catch {
+            logger.error("Background removal failed: \(error.localizedDescription)")
         }
         appModel.originalInputImage = original
         appModel.inputImage = preview

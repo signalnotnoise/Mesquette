@@ -123,7 +123,8 @@ flowchart LR
   PhotoModelPicker --> AM
   SinglePhotoPicker --> PhotoImportControls
   Files --> PhotoImportControls
-  PhotoImportControls -->|original and preview| AM
+  PhotoImportControls -->|decode upright pixels off-main| VM
+  PhotoImportControls -->|upright original and preview| AM
   ImageModelControls --> AM
   AM -->|snapshot| TripoSettings
   TripoSettings --> Store
@@ -275,7 +276,7 @@ Do not silently treat this as the pin path. Rewriting only `DirectorSystemPrompt
 | Load | `GenerationSessionStore` actor over `MLX3DSession`. macOS caps the MLX buffer cache at 256 MiB, serializes Shap-E GPU loading with FLiTo after independent weight resolution and evicts FLiTo before clearing the cache on every exit. iOS evicts the previous backend on Shap-E/TripoSR switches. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
 | GPU | `MLXForegroundGPU` binds Metal on main after the app is active |
 | Preview | `RuntimeLaunchContext.isXcodePreview` skips MLX (PreviewShell abort) |
-| Export | USDZ packages a meter-based USDA root and binary USD mesh with 64-byte alignment. Colored meshes also bind a PNG diffuse texture via `TriangleColorAtlas`. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
+| Export | USDZ packages a meter-based USDA root and binary USD mesh with 64-byte alignment. Colored meshes also bind a PNG diffuse texture via padded barycentric tiles in `TriangleColorAtlas`. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
 | Indices | `MeshExporter.validatedFaceIndices` shared with `ShapEMeshAdapter` (visionOS). No trapping `UInt32(v)` |
 | Logging | `os.Logger` only (categories: `place`, `image`, `generate`, `mesh-adapter`, `immersive`); no `print` in app sources, prompt fragments `.private` |
 
@@ -301,7 +302,9 @@ SceneKitStudio offsets the mesh child from its raw geometry bounds, keeping the 
 
 With a single studio sharing AppModel history, the createScene tool asks the Mac user to save the visible scene as USDZ, discard it or cancel. Empty viewports omit Save. Only local approval and successful completion of any requested save retire the coordinator, undo history, pins and generation records. MacContentView rebuilds the viewport in place using sceneID. Poll getScene for newSceneStatus.
 
-The popover wraps permission and error messages, displays a selectable loopback URL with an ungrouped port number, and lets the user opt into writing the active session token (`0600`, in-place) to a chosen gitignored `token.txt` file via an app-scoped security bookmark (`StudioMCPTokenFile`), truncating it on `stop()` and app termination.
+The popover wraps permission and error messages, displays a selectable loopback URL with an ungrouped port number, and lets the user opt into writing the active session token (`0600`, in-place) to a chosen gitignored `token.txt` file via an app-scoped security bookmark (`StudioMCPTokenFile`), truncating it on stop only if that listener reached readiness.
+
+Mesh job status and cancellation follow the job ID and original permissions across viewport switches. Suspended SceneKit views ignore undo, redo and pin scrolling. Camera lock changes preserve unpinned viewport edits until the mesh or recorded placement changes.
 
 ```mermaid
 flowchart LR
@@ -323,7 +326,7 @@ MacContentView owns the listener. Mac3DPreviewView supplies its live coordinator
 
 ## 11. Tests and how to verify
 
-Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for loopback, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
+Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for loopback, inactive listener isolation, job routing after viewport switches, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
 
 Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'`. visionOS build-for-testing also compiles. **Verified compile path:**
 
@@ -337,11 +340,12 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 | `FLiToStudioTests` | Pinned Hub revision, absent app weights, offline reuse, unpinned and untrusted bundles, GPU wait cancellation, scene memory budgets, MCP scene edits, four-view inspection, screenshot permissions, orientation, colors and cancellation, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real cache limit, cleanup and preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
 | `PinFillTests` | Bind/unbind, Yorkshire cast, 6 vs 21 leftover, identity, lantern height, amber bottle, pinIndex extras, extras slider max 15 |
 | `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model switching, original photo selection, parameter snapshots, runtime options and independent resets |
-| `ImageBackgroundRemovalTests` | TripoSR foreground prep: alpha bounds, square-canvas 0.85 ratio |
+| `UpdateRecordsTests` | Partial batch alignment and unpinned viewport edits across camera lock changes |
+| `ImageBackgroundRemovalTests` | EXIF portrait orientation, TripoSR foreground prep: alpha bounds, square-canvas 0.85 ratio |
 | `DirectorLayoutEngineTests` | `packRecords` by pinID, locked pins, fills expand (non-pin path only) |
 | `DirectorSessionTests` | stamp does not leak scale/material onto unmatched prompts |
 | `DirectorSplitPolicyTests` | prompts: no posing, height split, fills never grow on pins |
-| `MeshExporterTests` | face index validation, OBJ+MTL ZIP, colored USDZ round trip |
+| `MeshExporterTests` | face index validation, OBJ+MTL ZIP, colored USDZ round trip with centroid and edge samples |
 | `StudioCameraTests` | orbit pitch, walk |
 | `ViewportStatsTests` | Metal HUD activation and return to on-demand drawing, FPS sliding window, `phys_footprint` RAM reader, visible mesh/triangle counts, HUD formatting |
 | `DirectorCompiledPromptTests` | normalize, drop cobbles, 6-cap |

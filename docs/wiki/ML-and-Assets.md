@@ -67,6 +67,7 @@ Shap-E resolves weights outside the GPU queue. On Mac only its model load shares
   epoch is still current, so retry-after-failure always works and a stale
   failure can't cancel a newer attempt. Successful loads are cached for
   process lifetime (weights are GBs; there is no unload API by design).
+- **Photo orientation.** iOS and visionOS importers bake EXIF rotation and mirroring into full-resolution pixels with ImageIO off the main actor before cutout or generation.
 - **Shared image controls.** All shells snapshot the selected photo and
   generation settings before loading through `GenerationSessionStore`.
   Shap-E uses the white composite by default or the original when removal

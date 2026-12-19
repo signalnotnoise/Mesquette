@@ -21,12 +21,12 @@
 
 import Foundation
 import CoreGraphics
+import simd
 #if os(visionOS)
 import os
 import RealityKit
 import SwiftUI
 import ShapERuntime
-import simd
 import ImageIO
 import UniformTypeIdentifiers
 #endif
@@ -232,13 +232,12 @@ nonisolated enum TriangleColorAtlas {
         var triangleCount: Int
     }
 
-    /// Expands the mesh and builds a texture where each triangle owns a 2×2
-    /// block whose bilinear samples match barycentric vertex-colour mixes.
+    /// Export uses padded barycentric tiles. Live previews retain compact 2×2 blocks.
     static func bakeVertexColorsPerTriangle(
         positions: [SIMD3<Float>],
         indices: [UInt32],
         colorsRGBA: [Float],
-        inset: Float = 0.02
+        forExport: Bool = false
     ) throws -> BakedColourMesh {
         guard indices.count % 3 == 0 else {
             throw ShapEMeshAdapterError.invalidFaceData
@@ -248,11 +247,17 @@ nonisolated enum TriangleColorAtlas {
             throw ShapEMeshAdapterError.invalidFaceData
         }
 
-        // Pack 2×2 blocks in a roughly square atlas.
         let blocksPerRow = max(1, Int(ceil(sqrt(Double(triangleCount)))))
         let blockRows = Int(ceil(Double(triangleCount) / Double(blocksPerRow)))
-        let texWidth = blocksPerRow * 2
-        let texHeight = blockRows * 2
+        // Six intervals include the centroid and edge midpoints. Reduce tile
+        // size on dense meshes to bound texture memory, retaining even spacing.
+        let intervals = forExport ? max(2, min(6, (8192 / blocksPerRow - 3) / 2 * 2)) : 1
+        let padding = forExport ? 1 : 0
+        let tile = intervals + 1 + 2 * padding
+        let inset: Float = forExport ? 1.5 : 0.02
+        guard blocksPerRow * tile <= 16384 else { throw ShapEMeshAdapterError.capacityExceeded }
+        let texWidth = blocksPerRow * tile
+        let texHeight = blockRows * tile
 
         var pixels = [UInt8](repeating: 128, count: texWidth * texHeight * 4)
 
@@ -278,28 +283,33 @@ nonisolated enum TriangleColorAtlas {
             let c0 = colorRGB(colorsRGBA, vertex: i0)
             let c1 = colorRGB(colorsRGBA, vertex: i1)
             let c2 = colorRGB(colorsRGBA, vertex: i2)
-            // Fourth corner chosen so bilinear == barycentric for the lower-left triangle.
-            let c3 = SIMD3<Float>(
-                max(0, min(1, c1.x + c2.x - c0.x)),
-                max(0, min(1, c1.y + c2.y - c0.y)),
-                max(0, min(1, c1.z + c2.z - c0.z))
-            )
+            let bx = (t % blocksPerRow) * tile
+            let by = (t / blocksPerRow) * tile
+            if forExport {
+                // Extend the nearest edge into the gutter. Never extrapolate
+                // an out-of-gamut fourth corner across the diagonal.
+                for y in 0..<tile {
+                    for x in 0..<tile {
+                        let u = Float(min(intervals, max(0, x - padding))) / Float(intervals)
+                        let v = Float(min(intervals, max(0, y - padding))) / Float(intervals)
+                        let excess = max(0, u + v - 1) * 0.5
+                        let color = c0 * max(0, 1 - u - v) + c1 * (u - excess) + c2 * (v - excess)
+                        writeTexel(&pixels, width: texWidth, x: bx + x, y: by + y, color: color)
+                    }
+                }
+            } else {
+                let c3 = simd_clamp(c1 + c2 - c0, .zero, SIMD3<Float>(repeating: 1))
+                writeTexel(&pixels, width: texWidth, x: bx, y: by, color: c0)
+                writeTexel(&pixels, width: texWidth, x: bx + 1, y: by, color: c1)
+                writeTexel(&pixels, width: texWidth, x: bx, y: by + 1, color: c2)
+                writeTexel(&pixels, width: texWidth, x: bx + 1, y: by + 1, color: c3)
+            }
 
-            let bx = (t % blocksPerRow) * 2
-            let by = (t / blocksPerRow) * 2
-
-            writeTexel(&pixels, width: texWidth, x: bx,     y: by,     color: c0)
-            writeTexel(&pixels, width: texWidth, x: bx + 1, y: by,     color: c1)
-            writeTexel(&pixels, width: texWidth, x: bx,     y: by + 1, color: c2)
-            writeTexel(&pixels, width: texWidth, x: bx + 1, y: by + 1, color: c3)
-
-            // Map the unit square (0,0)-(1,1) onto this 2×2 block with a tiny
-            // inset so bilinear samples don't bleed into neighbouring triangles.
             // V is flipped: CGImage y grows down, RealityKit V grows up.
             let u0 = (Float(bx) + inset) / texW
-            let u1 = (Float(bx + 2) - inset) / texW
+            let u1 = (Float(bx + tile) - inset) / texW
             let vTop = 1.0 - (Float(by) + inset) / texH
-            let vBot = 1.0 - (Float(by + 2) - inset) / texH
+            let vBot = 1.0 - (Float(by + tile) - inset) / texH
 
             let base = UInt32(outPositions.count)
             outPositions.append(positions[i0])
