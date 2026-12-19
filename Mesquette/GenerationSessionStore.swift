@@ -11,10 +11,29 @@ import Foundation
 import Metal
 import MLX
 import MLX3DRuntime
+#if os(macOS)
+import FLiToRuntime
+#endif
 import ShapERuntime
 #if canImport(UIKit)
 import UIKit
 #endif
+
+extension TripoSettings {
+    nonisolated var meshOptions: ImageToMeshOptions {
+        ImageToMeshOptions(
+            gridSize: gridSize,
+            threshold: Float(threshold),
+            queryBatchSize: queryBatchSize,
+            imageSide: imageSide,
+            background: Float(backgroundPercent) / 100,
+            useMetalMarchingCubes: usesGPU,
+            resizeMode: .aspectFit,
+            applyForegroundCutout: false,
+            foregroundRatio: CGFloat(foregroundPercent) / 100
+        )
+    }
+}
 
 nonisolated enum GenerationLoadError: Error, LocalizedError, Sendable {
     case bundleNotFound
@@ -96,6 +115,49 @@ actor GenerationSessionStore {
     static let shared = GenerationSessionStore()
 
     private let session = MLX3DSession()
+    #if os(iOS)
+    private var cachedTripoURL: URL?
+    #endif
+    #if os(macOS)
+    // Actor methods can interleave at every await. Serialize only the model
+    // load and FLiTo residency windows, never network or disk resolution.
+    private var modelGPUInUse = false
+    private var gpuWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    var waitingForModelGPU: Int { gpuWaiters.count }
+
+    func acquireModelGPU() async throws {
+        try Task.checkCancellation()
+        guard modelGPUInUse else {
+            modelGPUInUse = true
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gpuWaiters.append((id, continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelGPUWait(id) }
+        }
+        // Cancellation can race the transfer of ownership.
+        if Task.isCancelled {
+            releaseModelGPU()
+            throw CancellationError()
+        }
+    }
+
+    private func cancelGPUWait(_ id: UUID) {
+        guard let index = gpuWaiters.firstIndex(where: { $0.id == id }) else { return }
+        gpuWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+
+    func releaseModelGPU() {
+        if gpuWaiters.isEmpty { modelGPUInUse = false }
+        else { gpuWaiters.removeFirst().continuation.resume() }
+    }
+    #endif
+
     private var shapELoadTask: Task<Void, Error>?
     private var shapELoadEpoch: UInt64 = 0
     private var shapEBundle: (bundle: URL, bpe: URL)?
@@ -198,9 +260,20 @@ actor GenerationSessionStore {
     }
 
     private func performShapELoad() async throws {
-        Self.applyDeviceCachePolicy()
         let sink = makeDownloadProgressSink()
         let resolved = try await resolveShapEBundle(progress: sink)
+        #if os(macOS)
+        try await acquireModelGPU()
+        defer { releaseModelGPU() }
+        #endif
+        Self.applyDeviceCachePolicy()
+        #if os(iOS)
+        if let url = cachedTripoURL {
+            cachedTripoURL = nil
+            await session.evict(.tripoSR(weightsURL: url))
+            MLX.Memory.clearCache()
+        }
+        #endif
         try await session.load(.shapE(modelBundleURL: resolved.bundle, bpeVocabularyURL: resolved.bpe))
     }
 
@@ -283,7 +356,7 @@ actor GenerationSessionStore {
         options.seed = seed
         options.useMetalMarchingCubes = useMetalMarchingCubes
         options.progressInterval = progressInterval
-        // Pickers already applied the white composite; don't apply it twice.
+        // The picker supplies the selected original or white composite.
         options.applyWhiteBackgroundRemoval = false
         let meshes = try await session.imageToMeshShapE(
             cgImage: cgImage,
@@ -301,16 +374,26 @@ actor GenerationSessionStore {
     /// foreground cutout (the caller owns that policy, as before).
     func tripoMesh(
         cgImage: CGImage,
-        useMetalMarchingCubes: Bool,
+        settings: TripoSettings,
         progress: (@Sendable (String, Int, Int, [MeshResult]?) -> Void)?
     ) async throws -> MeshResult {
         await MLXForegroundGPU.prepare()
+        #if os(macOS)
+        Self.applyDeviceCachePolicy()
+        #endif
         let weightsURL = try await HFBundleDownloader.resolveTripoSRWeights()
-        var options = ImageToMeshOptions()
-        options.gridSize = 256  // previous facade default; package default is 128
-        options.useMetalMarchingCubes = useMetalMarchingCubes
-        options.applyForegroundCutout = false
-        options.resizeMode = .stretch  // previous facade stretched to square
+        #if os(iOS)
+        // Let a launch preload finish before evicting its ready entry. A failed
+        // Shap-E preload does not prevent an independent TripoSR request.
+        _ = await shapELoadTask?.result
+        try Task.checkCancellation()
+        if let resolved = shapEBundle, cachedTripoURL == nil {
+            await session.evict(.shapE(modelBundleURL: resolved.bundle, bpeVocabularyURL: resolved.bpe))
+            MLX.Memory.clearCache()
+        }
+        cachedTripoURL = weightsURL
+        #endif
+        let options = settings.meshOptions
         let mesh = try await session.imageToMesh(
             cgImage: cgImage,
             weightsURL: weightsURL,
@@ -321,6 +404,42 @@ actor GenerationSessionStore {
         )
         return Self.meshResult(from: mesh)
     }
+
+    #if os(macOS)
+    func gaussianSplats(image: CGImage, bundle: URL, cutout: Bool,
+                        progress: @escaping @Sendable (String) -> Void) async throws -> GaussianSplats {
+        guard FileManager.default.fileExists(atPath: bundle.appendingPathComponent("config.json").path) else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [
+                NSLocalizedDescriptionKey: "The FLiTo model is missing config.json."
+            ])
+        }
+        await MLXForegroundGPU.prepare()
+        try Task.checkCancellation()
+        try await acquireModelGPU()
+        defer { releaseModelGPU() }
+        Self.applyDeviceCachePolicy()
+        await session.evictAll()
+        MLX.Memory.clearCache()
+        try Task.checkCancellation()
+
+        let key = MLX3DModelKey.flito(modelBundleURL: bundle, precision: .bfloat16)
+        // The preview owns a CPU snapshot. Release the model before draining
+        // its recycled Metal buffers, including on failure and cancellation.
+        defer { MLX.Memory.clearCache() }
+        do {
+            let result = try await session.imageToGaussians(
+                cgImage: image, modelBundleURL: bundle,
+                options: .init(generation: .init(precision: .bfloat16), applyForegroundCutout: cutout)
+            ) { progress($0.phase) }
+            try Task.checkCancellation()
+            await session.evict(key)
+            return result
+        } catch {
+            await session.evict(key)
+            throw error
+        }
+    }
+    #endif
 
     // MARK: - Mesh conversion
 
@@ -367,10 +486,9 @@ actor GenerationSessionStore {
     }
 
     /// `cacheLimit` is only the unused-buffer pool, not model weights.
-    /// Cap it once so jetsam does not see unbounded growth, but keep enough
-    /// to reuse transformer activations across Generate taps.
+    /// Apply before loading weights, including when the launch preload was skipped.
     nonisolated private static func applyDeviceCachePolicy() {
-#if os(iOS)
+#if os(iOS) || os(macOS)
         MLX.Memory.cacheLimit = 256 * 1024 * 1024
 #elseif os(visionOS)
         MLX.Memory.cacheLimit = 512 * 1024 * 1024

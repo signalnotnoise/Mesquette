@@ -2,6 +2,7 @@
 import SwiftUI
 import os
 import PhotosUI
+import MLX3DRuntime
 
 struct PromptInputView: View {
     @Bindable var appModel: AppModel
@@ -10,14 +11,25 @@ struct PromptInputView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Picker("Input Mode", selection: $appModel.inputMode) {
-                Text("Text to 3D").tag(AppModel.InputMode.text)
-                Text("Image to 3D").tag(AppModel.InputMode.image)
+            HStack(spacing: 16) {
+                Picker("Model", selection: $appModel.generationModel) {
+                    Text("Shap-E").tag(MLX3DBackend.shapE)
+                    Text("TripoSR").tag(MLX3DBackend.tripoSR)
+                }
+                .pickerStyle(.segmented)
+
+                if appModel.generationModel == .shapE {
+                    Picker("Input Mode", selection: $appModel.inputMode) {
+                        Text("Text to 3D").tag(AppModel.InputMode.text)
+                        Text("Image to 3D").tag(AppModel.InputMode.image)
+                    }
+                    .pickerStyle(.segmented)
+                } else {
+                    Label("Image to 3D", systemImage: "photo")
+                }
             }
-            .pickerStyle(.segmented)
             .padding(.horizontal, 48)
-            .disabled(appModel.isGenerating)
-            .accessibilityLabel("Input mode")
+            .disabled(appModel.isDirectorBusy || appModel.isProcessingImage)
 
             if appModel.inputMode == .text {
                 textComposer
@@ -60,7 +72,7 @@ struct PromptInputView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                    .strokeBorder(Color.mqSeparator, lineWidth: 1)
             )
             .disabled(appModel.isDirectorBusy)
             .padding(.horizontal, 48)
@@ -99,7 +111,7 @@ struct PromptInputView: View {
 
     private var imageComposer: some View {
         HStack(spacing: 16) {
-            if let img = appModel.inputImage {
+            if let img = appModel.selectedImage {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFit()
@@ -128,7 +140,7 @@ struct PromptInputView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(appModel.inputImage == nil
                      ? "Choose a photo of a single object on a simple background."
-                     : "Background removal runs automatically when possible.")
+                     : appModel.imageSettingsSummary)
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -136,6 +148,8 @@ struct PromptInputView: View {
                 PhotosPicker("Select Image", selection: $selectedItem, matching: .images)
                     .font(.title3)
                     .buttonStyle(.borderedProminent)
+                    .tint(.mqAccent)
+                    .foregroundStyle(Color.mqOnAccent)
                     .disabled(appModel.isGenerating || appModel.isProcessingImage)
             }
 
@@ -149,22 +163,22 @@ struct PromptInputView: View {
                 do {
                     pickedData = try await newItem?.loadTransferable(type: Data.self)
                 } catch {
-                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Image pick failed: \(error.localizedDescription, privacy: .public)")
+                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Image pick failed: \(error.localizedDescription, privacy: .private)")
                     pickedData = nil
                 }
                 if let data = pickedData,
-                   let uiImage = UIImage(data: data) {
+                   let cgImage = await ContentViewModel.uprightPhoto(data) {
+                    let uiImage = UIImage(cgImage: cgImage)
                     var finalImg = uiImage
-                    if let cgImage = uiImage.cgImage {
-                        do {
-                            if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
-                                finalImg = UIImage(cgImage: stripped)
-                            }
-                        } catch {
-                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
+                    do {
+                        if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
+                            finalImg = UIImage(cgImage: stripped)
                         }
+                    } catch {
+                        Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .private)")
                     }
                     await MainActor.run {
+                        appModel.originalInputImage = uiImage
                         appModel.inputImage = finalImg
                         appModel.isProcessingImage = false
                     }

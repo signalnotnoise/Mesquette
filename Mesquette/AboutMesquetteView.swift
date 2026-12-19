@@ -30,7 +30,7 @@ struct AboutMesquetteView: View {
                         .font(.largeTitle.weight(.bold))
                     Text("Text or image → 3D mesh")
                         .font(.title3)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                 }
 
                 VStack(spacing: 6) {
@@ -38,7 +38,7 @@ struct AboutMesquetteView: View {
                     Text(AppIdentity.developerCredit)
                 }
                 .font(.body)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.top, 4)
 
@@ -80,7 +80,7 @@ struct AboutMesquetteButton: View {
         } label: {
             Image(systemName: "info.circle")
                 .font(font)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("About \(AppIdentity.name)")

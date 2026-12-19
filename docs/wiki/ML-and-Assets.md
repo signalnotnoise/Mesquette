@@ -1,18 +1,25 @@
 # ML & Assets
 
-Model loading, weights provenance, and image preparation for both backends.
+Model loading, weights provenance, and image preparation for mesh and Gaussian generation.
 Pipeline/stage topology: [`docs/knowledge-graph.md`](../knowledge-graph.md) §9;
-upstream runtime behavior belongs to apple-mlx-foundations, not this repo.
+upstream inference lives in the remote Swift packages.
 
-## Purpose & Boundary
+## FLiTo on Mac
+
+Selecting FLiTo in Create switches the main viewport to Metal. SceneKit keeps its coordinator but suspends display and disconnects viewport tools until a mesh model is selected. The Mac Debug app uses cached Hugging Face weights for `MLX3DSession.imageToGaussians`. The window can use the original selected photo or load a new image. Transparent input is preserved by default. Optional foreground removal uses the runtime’s strict cutout policy.
+
+Mac Debug exposes FLiTo for research. The inspector and MCP resolve [signalNotNoise/flito-mlx](https://huggingface.co/signalNotNoise/flito-mlx/tree/dc4841fca79dfea4784e8bdd593f6136f004be81) before entering the GPU queue. On first use the downloader verifies the pinned SHA-256 manifest and all ten files in a staging directory before installing the cache under `Caches/huggingface/models/signalNotNoise/flito-mlx/<manifest digest>`. Subsequent requests check the manifest, file set, sizes and modification times against the verification stamp. Missing or changed files trigger a fresh download. All builds exclude the legacy local weights folder.
+
+Shap-E resolves weights outside the GPU queue. On Mac only its model load shares a cancellable FIFO queue with FLiTo. Before BF16 generation, FLiTo evicts ready session models and clears reusable MLX buffers. After each job, including failure or cancellation, it evicts FLiTo and clears the buffer pool. Mesh models reload on demand. The window retains immutable object snapshots and UUIDs. Each selected image or permitted MCP image submission adds one object. A single combined array lets the existing Metal sorter order splats across object boundaries. Position and positive uniform scale apply to centers, and scale also applies to the Gaussian radii. The source quaternions, opacity and directional colors remain unchanged. Rendering and PLY export use the same transform path. Scene edits rebuild buffers off the main actor and publish only on success. Before merging arrays, estimate the peak for joined attributes plus either Metal inputs and sort buffers or the PLY encoder’s three buffers. The budget uses the smaller of Metal’s recommended working set and 75% of RAM, less the larger of app footprint and Metal allocations to account for overlap. It is an estimate and cannot reserve memory against concurrent allocations. Metal buffer checks remain in place. Failed or cancelled additions leave the previous scene intact. The Mac Metal preview projects rotated scales into screen-space ellipses and evaluates spherical harmonics through degree three as the camera moves. A GPU histogram orders visible splats into 65,536 depth bins for back-to-front alpha blending. Ordering within a bin is approximate. The viewport redraws on demand by default. Dusk water animation runs independently of the HUD unless Reduce Motion is active or generation is underway. Interactive frames reuse the foreground and half-resolution mirrored view while the camera, viewport and water level stay fixed. The two BGRA textures cost about five bytes per viewport pixel, excluding alignment. Camera changes require both passes again. Screenshots use separate temporary render targets. The speedometer enables continuous drawing outside generation and samples Metal presentation timestamps. Each viewport hosts the shared HUD. Its snapshot updates are observed inside the HUD so polling does not invalidate the renderer. It reports FPS, Mesquette’s process memory footprint and splat count. It stays outside MCP screenshots. Export writes the full binary Gaussian PLY, including scale, orientation, opacity and harmonics. Keeping both previews in a window preserves mesh edits and avoids rerunning inference on model switches. It retains the splat buffers until the preview is cleared, replaced or the window closes. The mesh and Gaussian cameras are independent. The MCP listener follows the selected viewport. Gaussian screenshots are permission-gated offscreen Metal renders with asynchronous GPU completion, cancellation checks and off-main pixel copying and PNG encoding. The MCP client can request four 768-pixel views in sequence for inspection with screenshot permission. The client decides how to arrange objects. PLY export uses the existing local export permission and job status flow.
+
+## Mesh generation
 
 - Owns: getting verified weights on disk, constructing runtimes exactly
   once, GPU-stream lifecycle, and turning user images into each backend's
   expected input (`GenerationSessionStore`, `HFBundleDownloader`,
   `RuntimeAssetLocator`, `ImageBackgroundRemoval`).
-- Does not own: sampling math or mesh extraction (vendored
-  `ShapERuntime`/`TripoSRRuntime` — never patch them here; move the
-  submodule pin), prompt planning (Director), or rendering (3D & Export).
+- Does not own: sampling math or mesh extraction (remote
+  `ShapERuntime` and `TripoSRRuntime` packages), prompt planning (Director), or rendering (3D & Export).
 - Two backends, two stores, one shared contract: callers get a ready
   runtime or a thrown error; loads are cached, failures are not.
 - Platform split is only in *delivery*: Background Assets is the signed
@@ -60,16 +67,16 @@ upstream runtime behavior belongs to apple-mlx-foundations, not this repo.
   epoch is still current, so retry-after-failure always works and a stale
   failure can't cancel a newer attempt. Successful loads are cached for
   process lifetime (weights are GBs; there is no unload API by design).
-- **Shap-E stays on the direct runtime; TripoSR goes through the facade.**
-  The facade's `generate` lacks guidance/steps/seed/batch/partials that
-  Shap-E UI exposes, so `ContentViewModel` uses `ShapERuntime` directly
-  and `ThreeDGenerationRuntime` only for `.tripoSR`.
-- **Image prep is backend-specific and not interchangeable.**
-  Shap-E: app composites the Vision cutout over **white**, runtime does
-  CLIP `Resize(224)`+center-crop and drops alpha. TripoSR:
-  `foregroundCutout` (transparent, bbox crop, 0.85 square pad — upstream
-  `resize_foreground`) and the runtime composites over gray 128. Feeding
-  either backend the other's preparation produces slabs or washed input.
+- **Photo orientation.** iOS and visionOS importers bake EXIF rotation and mirroring into full-resolution pixels with ImageIO off the main actor before cutout or generation.
+- **Shared image controls.** All shells snapshot the selected photo and
+  generation settings before loading through `GenerationSessionStore`.
+  Shap-E uses the white composite by default or the original when removal
+  is off. CLIP resizes and center-crops to 224 px. TripoSR uses the
+  original for an alpha cutout and configurable square padding (85% fill).
+  Mac and iOS fall back to the source on segmentation failure. visionOS
+  reports a failed cutout. The session composites over the selected gray
+  level (50% default) at 256, 384 or 512 px. TripoSR defaults to grid 256³,
+  threshold 25 and query batch 8192. Its reset leaves Shap-E settings intact.
 - **Cache location is `Caches/huggingface`** (materialized snapshot under
   `models/<repoID>`), deliberately purgeable: the OS may evict it, and
   the next launch simply re-downloads. Do not move weights to Documents.
@@ -83,8 +90,7 @@ upstream runtime behavior belongs to apple-mlx-foundations, not this repo.
   every generation for this reason — don't remove it as "redundant".
 - `RuntimeLaunchContext.isXcodePreview` (env vars, XCTest config, bundle
   path) hard-disables all MLX work; PreviewShell otherwise SIGABRTs.
-- MLX buffer-pool caps are set once at load: iOS 256 MB, visionOS 512 MB,
-  macOS uncapped. `cacheLimit` is *not* weights memory (~2.5 GB active
+- MLX limits reusable buffers to 256 MiB on macOS and iOS and 512 MiB on visionOS. `cacheLimit` is *not* weights memory (~2.5 GB active
   for Shap-E text; TripoSR file alone is 1.67 GB) — shrinking it does not
   prevent jetsam, it forces per-layer reallocations.
 - TripoSR's facade `generate` is synchronous CPU/GPU work inside an async

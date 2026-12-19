@@ -15,6 +15,11 @@ import ShapERuntime
 @Observable
 class AppModel {
 
+    #if os(macOS)
+    // WindowGroup shares history. A single viewport cannot save another window’s edits.
+    @ObservationIgnored var macStudios = Set<ObjectIdentifier>()
+    #endif
+
     // MARK: - Generation UI state (shared)
     enum InputMode: Hashable, Sendable { case text, image }
 
@@ -30,6 +35,10 @@ class AppModel {
     }
     var inputMode: InputMode = .text {
         didSet {
+            // Switching back to text (including history reuse) always selects Shap-E.
+            if inputMode == .text && generationModel == .tripoSR {
+                generationModel = .shapE
+            }
             // Adjust default guidance scale based on the selected mode
             if inputMode == .image && guidanceScale == 15.0 {
                 guidanceScale = 3.0
@@ -40,10 +49,28 @@ class AppModel {
     }
     var prompt: String = ""
 #if os(macOS)
-    var inputImage: NSImage? = nil
+    typealias InputImage = NSImage
 #else
-    var inputImage: UIImage? = nil
+    typealias InputImage = UIImage
 #endif
+    var inputImage: InputImage?
+    var originalInputImage: InputImage?
+    var removeImageBackground = true
+    var tripoSettings = TripoSettings()
+
+    var imageSettingsSummary: String {
+        if generationModel == .tripoSR {
+            return "\(tripoSettings.imageSide) px · \(tripoSettings.foregroundPercent)% fill · \(tripoSettings.gridSize)³ grid"
+        }
+        return "224 px · \(numInferenceSteps) steps · \(gridSize)³ grid"
+    }
+
+    var selectedImage: InputImage? {
+        if generationModel == .tripoSR || !removeImageBackground {
+            return originalInputImage ?? inputImage
+        }
+        return inputImage
+    }
     var isProcessingImage: Bool = false
     var showImagePreview: Bool = false
     var isGenerating: Bool = false
@@ -72,11 +99,15 @@ class AppModel {
     var numInferenceSteps: Int  = QualityPreset.standard.numInferenceSteps
     var gridSize: Int           = QualityPreset.standard.gridSize
     
-#if os(macOS)
-    var queryBatchSize: Int     = 4096
+    // Larger queries for testing chunked Shap-E coordinates on Mac.
+#if os(macOS) && DEBUG
+    private static let defaultQueryBatchSize = 16_384
+#elseif os(macOS)
+    private static let defaultQueryBatchSize = 4_096
 #else
-    var queryBatchSize: Int     = 1024
+    private static let defaultQueryBatchSize = 1_024
 #endif
+    var queryBatchSize = AppModel.defaultQueryBatchSize
     /// Fixed seed for reproducibility. Use the Random control to vary.
     var seed: Int               = 0
     /// Metal marching cubes for the **final** mesh extract.
@@ -264,7 +295,8 @@ class AppModel {
         placementPins.removeAll()
     }
 
-    var isDirectorBusy: Bool { isGenerating || isCompiling || isInventing }
+    var isGeneratingSplats = false
+    var isDirectorBusy: Bool { isGenerating || isCompiling || isInventing || isGeneratingSplats }
 
     var canCompile: Bool {
         inputMode == .text
@@ -295,10 +327,8 @@ class AppModel {
         key: String = "Mesquette.generationModel"
     ) -> MLX3DBackend {
         switch defaults.string(forKey: key) {
-        case "triposr": return .tripoSR
-        case "shap-e": return .shapE
-        case let raw?: return MLX3DBackend(rawValue: raw) ?? .shapE
-        case nil: return .shapE
+        case "triposr", "tripoSR": return .tripoSR
+        default: return .shapE  // Only mesh backends belong in the mesh picker.
         }
     }
 
@@ -325,32 +355,36 @@ class AppModel {
     }
 
     func resetGenerationParameters() {
+        if generationModel == .tripoSR {
+            tripoSettings = TripoSettings()
+            return
+        }
+        if inputMode == .image { removeImageBackground = true }
         qualityPreset = .standard
         // Re-apply in case preset was already standard (didSet may not fire).
         applyQualityPreset(.standard)
         batchSize = 1
         guidanceScale = inputMode == .image ? 3.0 : 15.0
-#if os(macOS)
-        queryBatchSize = 4096
-#else
-        queryBatchSize = 1024
-#endif
+        queryBatchSize = Self.defaultQueryBatchSize
         seed = 0
     }
 
     /// Snapshot of params used for a generation (stored on completed records).
-    func currentParamsSnapshot() -> GenerationParams {
-        GenerationParams(
+    func currentParamsSnapshot(forText: Bool = false) -> GenerationParams {
+        let tripo = !forText && generationModel == .tripoSR ? tripoSettings : nil
+        return GenerationParams(
             qualityPreset: qualityPreset.rawValue,
-            batchSize: batchSize,
+            batchSize: tripo == nil ? batchSize : 1,
             guidanceScale: guidanceScale,
             numInferenceSteps: numInferenceSteps,
-            gridSize: gridSize,
-            queryBatchSize: queryBatchSize,
+            gridSize: tripo?.gridSize ?? gridSize,
+            queryBatchSize: tripo?.queryBatchSize ?? queryBatchSize,
             seed: seed,
-            usesGPU: usesGPU,
-            enableLivePartials: enableLivePartials,
-            inputMode: inputMode == .image ? "image" : "text"
+            usesGPU: tripo?.usesGPU ?? usesGPU,
+            enableLivePartials: tripo == nil && enableLivePartials,
+            inputMode: !forText && inputMode == .image ? "image" : "text",
+            tripoSettings: tripo,
+            removeImageBackground: !forText && inputMode == .image && tripo == nil ? removeImageBackground : nil
         )
     }
 }

@@ -15,6 +15,7 @@ import os
 struct MacChatPanelView: View {
     @Bindable var appModel: AppModel
     @Binding var isHistoryVisible: Bool
+    @Bindable var splats: FLiToStudio
     let onGenerate: () -> Void
     var onGenerateSet: () -> Void = {}
     var onRetryPin: (UUID) -> Void = { _ in }
@@ -44,7 +45,15 @@ struct MacChatPanelView: View {
         VStack(spacing: 0) {
             header
 
-            if isHistoryVisible {
+            if splats.isSelected {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionLabel("Create")
+                        modelPicker
+                        FLiToControls(appModel: appModel, state: splats)
+                    }.padding(16)
+                }
+            } else if isHistoryVisible {
                 GeometryReader { geo in
                     let createH = createPaneHeight(middle: geo.size.height)
                     VStack(spacing: 0) {
@@ -65,14 +74,14 @@ struct MacChatPanelView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Divider()
-
-            advancedSection
-                .padding(16)
+            if !splats.isSelected {
+                Divider()
+                advancedSection.padding(16)
+            }
         }
         .frame(minWidth: 320)
         .clipped()
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.mqBackground)
         .sheet(isPresented: $showPresetsSheet) {
             MacPresetBrowserSheet(appModel: appModel) {
                 showPresetsSheet = false
@@ -111,9 +120,9 @@ struct MacChatPanelView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(AppIdentity.name)
                     .font(.headline)
-                Text("Text or image → 3D mesh")
+                Text(splats.isSelected ? "Image → Gaussian splats" : "Text or image → 3D mesh")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
             }
             Spacer()
             AboutMesquetteButton(font: .body)
@@ -129,26 +138,36 @@ struct MacChatPanelView: View {
 
     // MARK: - Create (primary)
 
+    private var modelPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Model").font(.subheadline.weight(.medium))
+            Picker("Model", selection: Binding<MLX3DBackend>(
+                get: { splats.isSelected ? .flito : appModel.generationModel },
+                set: { backend in
+                    splats.select(backend, appModel: appModel)
+                }
+            )) {
+                Text("Shap-E").tag(MLX3DBackend.shapE)
+                Text("TripoSR").tag(MLX3DBackend.tripoSR)
+                if FLiToStudio.isAvailable {
+                    Text("FLiTo").tag(MLX3DBackend.flito)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(appModel.isDirectorBusy || appModel.isProcessingImage || splats.busy)
+        }
+    }
+
     private var createSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionLabel("Create")
-
-            // Model backend — TripoSR is image-to-3D only; text/pin scenes run on Shap-E.
             VStack(alignment: .leading, spacing: 6) {
-                Text("Model")
-                    .font(.subheadline.weight(.medium))
-                Picker("Model", selection: $appModel.generationModel) {
-                    Text("Shap-E").tag(MLX3DBackend.shapE)
-                    Text("TripoSR").tag(MLX3DBackend.tripoSR)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(appModel.isGenerating)
-                .help("Shap-E: text or image. TripoSR: image only, cleaner geometry.")
+                modelPicker
                 if appModel.generationModel == .tripoSR {
                     Text("TripoSR converts one image to a mesh. For text prompts and pin scenes, switch to Shap-E.")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                 }
             }
 
@@ -166,28 +185,27 @@ struct MacChatPanelView: View {
                   ? "TripoSR is image-to-3D only"
                   : "Text describes a model; Image converts a photo to 3D")
 
-            // Quality — always visible (most-used control)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Quality")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text(appModel.qualityPreset.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Picker("Quality", selection: $appModel.qualityPreset) {
-                    ForEach(QualityPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
+            if appModel.generationModel == .shapE {
+                // Quality — always visible (most-used control)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Quality")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(appModel.qualityPreset.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Color.mqTextSecondary)
+                            .lineLimit(1)
                     }
+                    Picker("Quality", selection: $appModel.qualityPreset) {
+                        ForEach(QualityPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(appModel.isGenerating)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(appModel.isGenerating || appModel.generationModel == .tripoSR)
-                .help(appModel.generationModel == .tripoSR
-                      ? "TripoSR uses its own fixed extraction settings"
-                      : "Preview is fast; High is finer and slower")
             }
 
             // Prompt / image input
@@ -219,7 +237,7 @@ struct MacChatPanelView: View {
                         Text("Stop")
                     } else {
                         Image(systemName: "sparkles")
-                        Text(appModel.usesPlacementPins && appModel.generationModel == .shapE
+                        Text(appModel.inputMode == .text && appModel.usesPlacementPins && appModel.generationModel == .shapE
                              ? "Generate \(appModel.emptyPlacementPins.count) empty pin\(appModel.emptyPlacementPins.count == 1 ? "" : "s")"
                              : "Generate 3D Model")
                     }
@@ -229,13 +247,15 @@ struct MacChatPanelView: View {
                 .padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.mqAccent)
+            .foregroundStyle(Color.mqOnAccent)
             .controlSize(.large)
             .disabled(appModel.isGenerating ? false : !canGenerate)
             .keyboardShortcut(.return, modifiers: .command)
             .help(appModel.isGenerating
                   ? "Stop this run. Empty pins stay empty."
                   : (canGenerate
-                     ? (appModel.usesPlacementPins
+                     ? (appModel.inputMode == .text && appModel.usesPlacementPins
                         ? "Fill empty pins only. Filled pins keep their mesh. (⌘↩)"
                         : "Generate mesh (⌘↩)")
                      : (appModel.inputMode == .text
@@ -256,12 +276,12 @@ struct MacChatPanelView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Fills empty pins only (max \(PlacementPin.maxCount)). Double-click a filled pin to retry that object. No compile.")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                     extraPropsSlider
                     if let note = appModel.pinPlanNote, !note.isEmpty {
                         Text(note)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.mqTextSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -270,7 +290,7 @@ struct MacChatPanelView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+                .fill(Color.mqElevatedSurface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -288,7 +308,7 @@ struct MacChatPanelView: View {
                 Spacer()
                 Text(cap == 0 ? "No leftover pins" : "\(value) of \(cap) leftover")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .monospacedDigit()
             }
             Slider(
@@ -378,7 +398,7 @@ struct MacChatPanelView: View {
                                 .foregroundStyle(.tertiary)
                         )
 
-                    if let img = appModel.inputImage {
+                    if let img = appModel.selectedImage {
                         Image(nsImage: img)
                             .resizable()
                             .scaledToFill()
@@ -406,9 +426,9 @@ struct MacChatPanelView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(appModel.inputImage == nil
                          ? "Choose a photo of a single object on a simple background."
-                         : "Background removal runs automatically when possible.")
+                         : appModel.imageSettingsSummary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack {
@@ -421,6 +441,7 @@ struct MacChatPanelView: View {
                         if appModel.inputImage != nil {
                             Button("Remove", role: .destructive) {
                                 appModel.inputImage = nil
+                                appModel.originalInputImage = nil
                             }
                             .buttonStyle(.borderless)
                             .disabled(appModel.isGenerating)
@@ -440,11 +461,11 @@ struct MacChatPanelView: View {
                      ? "Working…"
                      : appModel.progressPhaseLabel)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                 Spacer()
                 Text("\(Int(appModel.progress * 100))%")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
             }
         }
         .padding(10)
@@ -464,7 +485,7 @@ struct MacChatPanelView: View {
                 if !appModel.generationHistory.isEmpty {
                     Text("\(appModel.generationHistory.count)")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color.primary.opacity(0.08)))
@@ -527,7 +548,7 @@ struct MacChatPanelView: View {
                 .font(.subheadline.weight(.medium))
             Text("Generate something above — finished meshes show up here for export and reuse.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -544,19 +565,25 @@ struct MacChatPanelView: View {
     private var advancedSection: some View {
         DisclosureGroup(isExpanded: $showAdvanced) {
             ScrollView {
-                MacParameterControlsView(appModel: appModel)
+                Group {
+                    if appModel.inputMode == .image {
+                        ImageModelControls(appModel: appModel)
+                    } else {
+                        MacParameterControlsView(appModel: appModel)
+                    }
+                }
                     .padding(.top, 10)
                     .padding(.trailing, 4)
             }
             .frame(maxHeight: 240)
         } label: {
-            Label("Advanced settings", systemImage: "slider.horizontal.3")
+            Label(appModel.inputMode == .image ? "Image settings" : "Advanced settings", systemImage: "slider.horizontal.3")
                 .font(.subheadline.weight(.medium))
         }
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+                .fill(Color.mqElevatedSurface)
         )
     }
 
@@ -565,7 +592,7 @@ struct MacChatPanelView: View {
     private func sectionLabel(_ title: String) -> some View {
         Text(title.uppercased())
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.mqTextSecondary)
             .tracking(0.4)
     }
 
@@ -593,10 +620,11 @@ struct MacChatPanelView: View {
                         )
                     }
                 } catch {
-                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
+                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .private)")
                 }
             }
             await MainActor.run {
+                appModel.originalInputImage = rawImage
                 appModel.inputImage = finalImg
                 appModel.isProcessingImage = false
             }
@@ -622,9 +650,9 @@ private struct MacHistoryCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(statusLine)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                     if let params = record.params {
-                        Text("seed \(params.seed) · grid \(params.gridSize) · \(params.numInferenceSteps) steps")
+                        Text(params.summary)
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -662,7 +690,7 @@ private struct MacHistoryCard: View {
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+                .fill(Color.mqElevatedSurface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -689,8 +717,8 @@ private struct MacHistoryCard: View {
     private var statusColor: Color {
         switch record.status {
         case .generating: return .secondary
-        case .completed:  return .green
-        case .failed:     return .red
+        case .completed:  return Color.mqSuccess
+        case .failed:     return Color.mqError
         }
     }
 
@@ -717,7 +745,7 @@ private struct MacPresetBrowserSheet: View {
                         .font(.title2.weight(.semibold))
                     Text("Tap an idea, or Invent one with Apple Intelligence, then generate.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                 }
                 Spacer()
                 Button("Done") { onDismiss() }
@@ -736,7 +764,7 @@ private struct MacPresetBrowserSheet: View {
                 if !appModel.prompt.isEmpty {
                     Text(appModel.prompt)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                         .lineLimit(2)
                 }
                 Spacer()
@@ -744,6 +772,8 @@ private struct MacPresetBrowserSheet: View {
                     onDismiss()
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.mqAccent)
+                .foregroundStyle(Color.mqOnAccent)
                 .disabled(appModel.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(16)
@@ -760,7 +790,7 @@ private struct MacParameterControlsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Fine-tune steps, grid, seed, and GPU. Quality presets above already set sensible defaults.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             labeledSlider(
@@ -796,7 +826,7 @@ private struct MacParameterControlsView: View {
             HStack {
                 Text("Variations")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .frame(width: 72, alignment: .leading)
                 Picker("", selection: $appModel.batchSize) {
                     ForEach([1, 2, 4], id: \.self) { Text("\($0)").tag($0) }
@@ -808,7 +838,7 @@ private struct MacParameterControlsView: View {
             HStack {
                 Text("Seed")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .frame(width: 72, alignment: .leading)
                 TextField("Seed", value: $appModel.seed, format: .number)
                     .textFieldStyle(.roundedBorder)
@@ -868,7 +898,7 @@ private struct MacParameterControlsView: View {
         HStack {
             Text(title)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
                 .frame(width: 72, alignment: .leading)
                 .help(help)
             Slider(value: value, in: range)

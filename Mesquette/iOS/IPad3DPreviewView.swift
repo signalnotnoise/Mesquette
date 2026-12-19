@@ -51,9 +51,7 @@ struct IPad3DPreviewView: UIViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
 
     private var bgColor: UIColor {
-        colorScheme == .dark
-            ? UIColor(white: 0.08, alpha: 1)
-            : UIColor(white: 0.92, alpha: 1)
+        UIColor.mqViewport.resolvedColor(with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -71,13 +69,15 @@ struct IPad3DPreviewView: UIViewRepresentable {
         view.autoenablesDefaultLighting = false
         view.antialiasingMode    = .multisampling4X
         view.rendersContinuously = false
-        view.backgroundColor     = bgColor
+        view.backgroundColor = bgColor
+        view.scene?.rootNode.childNode(withName: "studio-floor", recursively: false)?.geometry?.firstMaterial?.diffuse.contents = bgColor
         context.coordinator.attach(to: view)
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        view.backgroundColor     = bgColor
+        view.backgroundColor = bgColor
+        view.scene?.rootNode.childNode(withName: "studio-floor", recursively: false)?.geometry?.firstMaterial?.diffuse.contents = bgColor
         view.allowsCameraControl = !isLocked
         context.coordinator.isLocked = isLocked
 

@@ -26,7 +26,7 @@ struct ImmersiveView: View {
                 )
                 content.add(immersiveContentEntity)
             } catch {
-                Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "immersive").error("Failed to load Immersive scene entity: \(error.localizedDescription, privacy: .public)")
+                Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "immersive").error("Failed to load Immersive scene entity: \(error.localizedDescription, privacy: .private)")
             }
             
             // Add our managed root entity for generations

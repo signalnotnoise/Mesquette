@@ -3,15 +3,17 @@
 **For agents.** Read this before changing Director, pins, layout, Shap-E loading, or export.  
 **Product name:** Mesquette (`AppIdentity.name`). Xcode project/folder is `Mesquette`.  
 **Bundle id:** `com.visionarydevops.Mesquette`  
-**Generated:** 2026-11-25  
+**Generated:** 2026-12-19<br>
 **Machine copy:** [`knowledge-graph.json`](knowledge-graph.json)  
 **Keep in sync:** any Swift change in this repo must update this file and the JSON in the same turn. `scripts/check-knowledge-graph.sh` enforces it.
 
-This graph describes the **current working tree on `feature/visionOS`**, including uncommitted Director/pin work.
+This graph describes the **current working tree on `feature/mcp-director`**, including uncommitted Director/pin work.
 
 ---
 
 ## 1. What this repo is
+
+Unified logs keep localized image, generation and immersive error details private because they can contain user paths or input.
 
 On-device **3D ideation shell**: user describes a scene (or drops a photo) → Apple Foundation Models optionally split the scene → **Shap-E `text300m`** (MLX) sculpts one closed mesh per prompt → SceneKit / RealityKit shows it on a table.
 
@@ -21,6 +23,8 @@ On-device **3D ideation shell**: user describes a scene (or drops a photo) → A
 | Foundation Models | Named objects, floor vs air, leftover extras | Coordinates, Shap-E quality |
 | Shap-E | Geometry + vertex colors | Scene layout |
 | Viewport | Camera, drag, pin clicks | Generation |
+
+Mac, iPhone, iPad and visionOS share image settings for Shap-E and image-only TripoSR. TripoSR uses the original photo for foreground preparation and produces one history record, regardless of the Shap-E batch preset.
 
 **Mac is the primary UI.** iPad / iPhone / visionOS share `AppModel` + `ContentViewModel`.
 
@@ -41,7 +45,9 @@ On-device **3D ideation shell**: user describes a scene (or drops a photo) → A
 11. **No agent loop until-complete.** No LLM vision-evaluate of meshes. One Shap-E run per job; skip or fail visibly.
 12. **Failed Shap-E loads must retry.** Do not cache a thrown `loadTask`.
 13. **Pin ownership is two-sided.** Unbind only if that pin still belongs to the record being removed.
-14. **TripoSR is image-only.** The model picker forces image input; text prompts, Compile, and pin scenes always run on Shap-E. TripoSR single-image generation goes through `MLX3DSession` (mlx-3d-runtime-swift) and must be fed `ImageBackgroundRemoval.foregroundCutout` (alpha crop + 0.85 square pad) — never the white Shap-E composite, which TripoSR meshes as a slab. Vision masks are Float32 (`L00f`) on current OSes.
+14. **TripoSR is image-only.** The model picker forces image input; text prompts, Compile, and pin scenes always run on Shap-E. TripoSR single-image generation goes through `MLX3DSession` (mlx-3d-runtime-swift) and must be fed `ImageBackgroundRemoval.foregroundCutout` (alpha crop + adjustable square padding, 85% fill by default) — never the white Shap-E composite, which TripoSR meshes as a slab. Vision masks are Float32 (`L00f`) on current OSes.
+15. **Mac MCP is opt-in.** Explicit entity edits affect only unpinned viewport nodes. Preserve source geometry, history exports and pin ownership. Require separate permissions for screenshots, Shap-E text generation, image generation and local viewport exports. Only a local New Scene confirmation can clear history and pins.
+16. **FLiTo is image-only.** Its Mac window owns a temporary Gaussian result and exports PLY separately from mesh history, pins and mesh export.
 
 ---
 
@@ -49,7 +55,7 @@ On-device **3D ideation shell**: user describes a scene (or drops a photo) → A
 
 ```
 Mesquette/                 Swift app (Mesquette)
-  AppModel.swift               Shared state
+  AppModel.swift               Shared state and Shap-E query defaults (Mac Debug 16,384, Mac Release 4,096, other platforms 1,024)
   ContentViewViewModel.swift   Generate / pin plan / Shap-E jobs
   Director/                    Foundation Models + pin assignment + layout
   macOS/                       Primary viewport (SceneKit + StudioCamera)
@@ -63,10 +69,10 @@ AssetPacks/                    shap-e-text (essential), shap-e-image (prefetch)
 runtime_bundle/                NOT a build input anymore. Asset-pack packaging workspace only (scripts/fetch-weights.sh), gitignored
 Packages/RealityKitContent     visionOS table scene
 MesquetteTests/            unit tests (macOS + visionOS; run on macOS)
-(no Vendor/ — runtimes are remote SwiftPM packages: mlx-3d-runtime-swift, shap-e-mlx-swift, triposr-mlx-swift)
+(no Vendor/ — runtimes are remote SwiftPM packages: mlx-3d-runtime-swift, shap-e-mlx-swift, triposr-mlx-swift, flito-mlx-swift)
 ```
 
-External packages (all remote, branch `main` until first tags): `mlx-3d-runtime-swift` (`MLX3DRuntime` session + `Mesh`), `shap-e-mlx-swift` (`ShapERuntime` types/runtime), `triposr-mlx-swift` (transitive), `mlx-swift` 0.31.3. Never point the Xcode project at a local foundations checkout — fix runtime bugs upstream in those repos.
+The project resolves remote Swift packages MLX3DRuntime 0.3.0, ShapERuntime 0.4.0, TripoSR 0.2.0, FLiToRuntime 0.1.0 and MLX Swift 0.33.1. Keep runtime fixes upstream.
 
 ---
 
@@ -114,6 +120,16 @@ flowchart LR
   VM --> DC
   VM --> DS
   VM --> Store
+  PhotoModelPicker --> AM
+  SinglePhotoPicker --> PhotoImportControls
+  Files --> PhotoImportControls
+  PhotoImportControls -->|decode upright pixels off-main| VM
+  PhotoImportControls -->|upright original and preview| AM
+  ImageModelControls --> AM
+  AM -->|snapshot| TripoSettings
+  TripoSettings --> Store
+  Store --> TripoSR
+  TripoSR --> Rec
   DC --> Tag
   DC --> Def
   DC --> DS
@@ -129,6 +145,39 @@ flowchart LR
 ```
 
 ---
+
+### Gaussian generation on Mac
+
+Each viewport hosts the same HUD in its upper-left corner. Only the HUD observes the active stats snapshot. The Metal HUD samples presented FPS, app memory footprint and total splats every half second. Screenshot renders do not contribute to FPS. After Metal completes, pixel readback and PNG encoding run off the main actor. A cancelled request or changed viewport cannot return a stale capture.
+
+The optional Dusk skybox uses world directions and a locally adjustable, feathered harbor waterline in the Mac Metal viewport and screenshots. Metal draws distance haze and a half-resolution mirrored view of the splats. While the display camera and water level are unchanged it reuses both layers and animates only the harbor composite. Reduce Motion and active generation suspend wave animation. Toggle it locally or with the optional `skybox` boolean on `orbitGaussianCamera`. It adds no geometry to scene bounds or PLY exports.
+
+The preview camera starts on +X and orbits around FLiTo’s vertical Z axis. Each object keeps its original splats. The preview and combined PLY apply the same Z-up translations and uniform scales. Before merging, estimate the incremental preview or PLY peak against the remaining device budget. Rejection preserves the previous preview.
+
+```mermaid
+flowchart LR
+  MacChatPanel --> FLiToControls --> FLiToStudio
+  MacContentView --> FLiToStudio
+  MacContentView -->|suspend while showing splats| Mac3DPreview
+  MacContentView --> GaussianViewport
+  FLiToStudio -->|resolve pinned Hugging Face cache| HFBundleDownloader
+  FLiToStudio -->|photo and verified cache URL| GenerationSessionStore
+  GenerationSessionStore -->|Evict ready models and clear MLX cache, then BF16 with optional cutout| FLiToRuntime
+  FLiToRuntime -->|CPU snapshot| SplatPreview
+  SplatPreview -->|current footprint for allocation budget| ViewportStats
+  SplatPreview --> GaussianObject[Object snapshots and transforms]
+  GaussianObject --> GaussianRenderer
+  GaussianRenderer --> GaussianShaders[Gaussian.metal]
+  GaussianShaders --> GaussianViewport
+  GaussianViewport -->|Metal presentation timestamps| ViewportStats
+  SplatPreview --> GaussianPLY
+```
+
+Mac Debug exposes FLiTo for research. Both the picker and MCP use `signalNotNoise/flito-mlx` at `dc4841f` on first generation, verifying the manifest and all ten files before caching for offline use. Cancellation stops active transfers and discards staging files. Xcode excludes the legacy weights folder. Switching to Metal hides the mesh scene and detaches its MCP coordinator. Switching back restores it and preserves the Gaussian preview. The studio marks the director busy while generating. The session evicts FLiTo weights on completion or failure. Save the result before clearing the preview or closing the window.
+
+### Image generation
+
+`ImageModelControls` edits the selected backend. Shap-E uses the original or white composite and its fixed 224 px center crop. TripoSR starts from the original, applies foreground fill, then uses the selected input size, gray level and density threshold. Defaults are 85% fill, 512 px, 50% gray, threshold 25 and grid 256³. Both expose mesh grid, query batch and final GPU extraction. Generate snapshots the photo and settings before loading. Only Shap-E exposes diffusion, seed, variations and partials.
 
 ## 5. Generate-at-pins flow (live path)
 
@@ -223,11 +272,11 @@ Do not silently treat this as the pin path. Rewriting only `DirectorSystemPrompt
 |---|---|
 | Weights | Shap-E **text300m** + CLIP ViT-L/14 77 tokens. Image pipeline (`clip_vision`, `image300m`) on first image generate |
 | Debug | No weights in the app (88 MB). First launch: `HFBundleDownloader` snapshot-downloads HF `signalNotNoise/shap-e-mlx` @ `d71f70a` (v0.1.0) into `Caches/huggingface`, SHA-256 verified + stamped for offline reuse. `scripts/fetch-weights.sh` remains only to stage `runtime_bundle/` for asset-pack packaging |
-| Release | Background Assets: `shap-e-text` essential, `shap-e-image` prefetch; HF fallback if packs unavailable. Never touch Background Assets without a team ID — `AssetPackManager` traps (does not throw) in ad-hoc builds; `RuntimeAssetLocator.hasTeamIdentifier` gates it (macOS: SecCode signing info; iOS/visionOS: embedded provisioning profile). Runtime pins: mlx-3d-runtime-swift 0.1.1, shap-e 0.1.0, triposr 0.1.0 |
-| Load | `GenerationSessionStore` actor over `MLX3DSession`. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
+| Release | Background Assets: `shap-e-text` essential, `shap-e-image` prefetch; HF fallback if packs unavailable. Never touch Background Assets without a team ID — `AssetPackManager` traps (does not throw) in ad-hoc builds; `RuntimeAssetLocator.hasTeamIdentifier` gates it (macOS: SecCode signing info; iOS/visionOS: embedded provisioning profile). Runtime pins are listed in §3 |
+| Load | `GenerationSessionStore` actor over `MLX3DSession`. macOS caps the MLX buffer cache at 256 MiB, serializes Shap-E GPU loading with FLiTo after independent weight resolution and evicts FLiTo before clearing the cache on every exit. iOS evicts the previous backend on Shap-E/TripoSR switches. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
 | GPU | `MLXForegroundGPU` binds Metal on main after the app is active |
 | Preview | `RuntimeLaunchContext.isXcodePreview` skips MLX (PreviewShell abort) |
-| Export | USDZ as-is. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
+| Export | USDZ packages a meter-based USDA root and binary USD mesh with 64-byte alignment. Colored meshes also bind a PNG diffuse texture via padded barycentric tiles in `TriangleColorAtlas`. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
 | Indices | `MeshExporter.validatedFaceIndices` shared with `ShapEMeshAdapter` (visionOS). No trapping `UInt32(v)` |
 | Logging | `os.Logger` only (categories: `place`, `image`, `generate`, `mesh-adapter`, `immersive`); no `print` in app sources, prompt fragments `.private` |
 
@@ -239,7 +288,7 @@ Shap-E blobs are a **model prior** problem, not a Director bug, once prompts act
 
 | Platform | Renderer | Notes |
 |---|---|---|
-| macOS | SceneKit (`Mac3DPreviewView`, `SceneKitStudio` incl. shared `makeGeometry`) | Pin click/drag; tumble orbit (look down); walk first-person; shading modes |
+| macOS | SceneKit (`Mac3DPreviewView`, `SceneKitStudio` incl. shared `makeGeometry`, `ViewportStats`) | Pin click/drag; tumble orbit (look down); walk first-person; shading modes; opt-in SwiftUI performance HUD (FPS, process `phys_footprint` RAM, visible meshes & triangles, excluded from `SCNView` snapshots) |
 | iPad / iPhone | SceneKit | Phone: full-canvas + bottom sheet |
 | visionOS | RealityKit (`ImmersiveStudio`, `ShapEMeshAdapter`) | Glass table ~1.25 m forward, 0.72 m high. Vertex colors baked per triangle |
 
@@ -247,9 +296,39 @@ Table axes: **+X right, +Z toward the user**, Y up. Pin Y is height above the ta
 
 ---
 
+### Local MCP control on Mac
+
+SceneKitStudio offsets the mesh child from its raw geometry bounds, keeping the wrapper origin at the floor or airborne anchor. Camera framing, MCP world bounds and viewport exports share that placement under scaling, rotation and mesh replacement.
+
+With a single studio sharing AppModel history, the createScene tool asks the Mac user to save the visible scene as USDZ, discard it or cancel. Empty viewports omit Save. Only local approval and successful completion of any requested save retire the coordinator, undo history, pins and generation records. MacContentView rebuilds the viewport in place using sceneID. Poll getScene for newSceneStatus.
+
+The popover wraps permission and error messages, displays a selectable loopback URL with an ungrouped port number, and lets the user opt into writing the active session token (`0600`, in-place) to a chosen gitignored `token.txt` file via an app-scoped security bookmark (`StudioMCPTokenFile`), truncating it on stop only if that listener reached readiness.
+
+Mesh job status and cancellation follow the job ID and original permissions across viewport switches. Suspended SceneKit views ignore undo, redo and pin scrolling. Camera lock changes preserve unpinned viewport edits until the mesh or recorded placement changes.
+
+```mermaid
+flowchart LR
+  StudioMCPControl --> StudioMCPServer
+  Client -->|Local authenticated POST| StudioMCPServer
+  StudioMCPServer --> StudioMCPTools
+  StudioMCPTools -->|Permitted sequential images and scene edits| FLiToStudio
+  StudioMCPTools -->|Orbit, reset, permitted single and four-view PNG| GaussianViewport
+  StudioMCPTools -->|Permitted PLY| SplatPreview
+  StudioMCPTools -->|Camera and undoable edits| Mac3DPreviewCoordinator
+  StudioMCPTools -->|Locally confirmed New Scene| AppModel
+  StudioMCPTools -->|Bounds| SceneKitStudio
+  StudioMCPTools -->|Opt-in text and image jobs| ContentViewModel
+  StudioMCPTools -->|Opt-in world-space snapshot| MeshExporter
+  StudioMCPTools -->|Permission required| ViewportPNG
+```
+
+MacContentView owns the listener. Mac3DPreviewView supplies its live coordinator. The server stops on disappearance. Generation tools use the existing single-flight generateMesh path with explicit Shap-E text or Shap-E/TripoSR image records and session-scoped status and cancellation. generateFromImage decodes a bounded inline PNG or JPEG off the main actor. Shap-E supports 1, 2 or 4 variations with optional background removal. TripoSR uses its own cutout settings and produces one mesh. The inspector draft, pins and Compile stay independent. Viewport copies and removals are undoable and do not change history. ViewportPart snapshots packed mesh buffers and transforms for off-main OBJ or USDZ export. Poll getExportStatus for local file paths. See [setup and tools](../README.md#local-mcp-director-on-mac).
+
 ## 11. Tests and how to verify
 
-Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'` (109 tests). visionOS build-for-testing also compiles. **Verified compile path:**
+Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for loopback, inactive listener isolation, job routing after viewport switches, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
+
+Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'`. visionOS build-for-testing also compiles. **Verified compile path:**
 
 ```
 DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
@@ -258,14 +337,17 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 
 | Test file | Covers |
 |---|---|
+| `FLiToStudioTests` | Pinned Hub revision, absent app weights, offline reuse, unpinned and untrusted bundles, GPU wait cancellation, scene memory budgets, MCP scene edits, four-view inspection, screenshot permissions, orientation, colors and cancellation, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real cache limit, cleanup and preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
 | `PinFillTests` | Bind/unbind, Yorkshire cast, 6 vs 21 leftover, identity, lantern height, amber bottle, pinIndex extras, extras slider max 15 |
-| `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model picker forces image for TripoSR |
-| `ImageBackgroundRemovalTests` | TripoSR foreground prep: alpha bounds, square-canvas 0.85 ratio |
+| `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model switching, original photo selection, parameter snapshots, runtime options and independent resets |
+| `UpdateRecordsTests` | Partial batch alignment and unpinned viewport edits across camera lock changes |
+| `ImageBackgroundRemovalTests` | EXIF portrait orientation, TripoSR foreground prep: alpha bounds, square-canvas 0.85 ratio |
 | `DirectorLayoutEngineTests` | `packRecords` by pinID, locked pins, fills expand (non-pin path only) |
 | `DirectorSessionTests` | stamp does not leak scale/material onto unmatched prompts |
 | `DirectorSplitPolicyTests` | prompts: no posing, height split, fills never grow on pins |
-| `MeshExporterTests` | face index validation, OBJ+MTL ZIP |
+| `MeshExporterTests` | face index validation, OBJ+MTL ZIP, colored USDZ round trip with centroid and edge samples |
 | `StudioCameraTests` | orbit pitch, walk |
+| `ViewportStatsTests` | Metal HUD activation and return to on-demand drawing, FPS sliding window, `phys_footprint` RAM reader, visible mesh/triangle counts, HUD formatting |
 | `DirectorCompiledPromptTests` | normalize, drop cobbles, 6-cap |
 
 Do **not** add mesh-quality CI. Planner fixtures (titles, pinIDs, prompts) only.
@@ -281,7 +363,7 @@ Do **not** add mesh-quality CI. Planner fixtures (titles, pinIDs, prompts) only.
 | Second FM “repair” of bad extras | Skip the pin; show `pinPlanNote` |
 | LLM rest pose / sit | Deleted `MeshSitter` |
 | Arcball camera | Custom tumble + walk |
-| Hunyuan3D / swap CLIP embeddings | Stay on text300m; TripoSR exists in foundations, not wired |
+| Hunyuan3D / swap CLIP embeddings | Stay on text300m; TripoSR supports photos only |
 | Image Playground as silent Apple image gen | User sheet on OS 27; `ImageCreator` is dead |
 | Phrase-existence tests as prompt quality | Fixtures for duplicate cars, grounded lantern, amber bottle, 21 pins |
 
@@ -291,6 +373,7 @@ Do **not** add mesh-quality CI. Planner fixtures (titles, pinIDs, prompts) only.
 
 ```
 AppModel.swift
+Theme.swift (native appearance resolution), SplashView.swift (bounded point-cloud M, static for Reduce Motion; shared load or Skip dismisses immediately)
 ContentViewViewModel.swift (+Planning/+Progress/+Pins/+Set extensions)
 Director/DirectorStaging.swift
 Director/DirectorClient.swift
@@ -303,13 +386,28 @@ Director/PlacementPin.swift
 GenerationRecord.swift
 GenerationSessionStore.swift
 MeshExporter.swift
-ShapEMeshAdapter.swift
+ShapEMeshAdapter.swift (includes TriangleColorAtlas)
+Components/ParameterControlsView.swift (ImageModelControls)
+iOS/IPadContentView.swift (IPadContentView) — keyboard Done for prompts and seeds, canvas tap to dismiss
+iOS/IPhoneContentView.swift (IPhoneContentView) — separate keyboard toolbar in Parameters, collapse clears prompt focus
+iOS/IPadChatPanelView.swift (PhotoModelPicker)
+iOS/PhotoImportControls.swift (PhotoImportControls, SinglePhotoPicker)
+GenerationRecord.swift (TripoSettings)
 macOS/MacContentView.swift
 macOS/MacChatPanelView.swift
+macOS/FLiToStudio.swift (FLiToStudio, FLiToControls, SplatPreview, SplatPreview.Object)
+macOS/GaussianRenderer.swift (GaussianRenderer, GaussianViewport, Canvas)
+macOS/Gaussian.metal (GaussianShaders)
+../MesquetteTests/FLiToStudioTests.swift
 macOS/Mac3DPreviewView.swift
 macOS/SceneKitStudio.swift
 macOS/Mac3DPreviewCoordinator.swift
 macOS/StudioCamera.swift
+macOS/ViewportStats.swift (ViewportStatsModel, ViewportStatsHUD, ViewportStatsSnapshot, ViewportRenderProbe, FrameRateTracker, ProcessMemoryReader)
+macOS/StudioMCPServer.swift (StudioMCPServer, StudioMCPControl, StudioMCPTokenFile)
+macOS/StudioMCPTools.swift (StudioMCPServer.Tool, StudioMCPServer.ViewportPart)
+../MesquetteTests/StudioMCPTests.swift
+../MesquetteTests/ViewportStatsTests.swift
 RuntimeAssetLocator.swift
 ```
 

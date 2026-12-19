@@ -7,6 +7,7 @@
 
 #if os(visionOS)
 import SwiftUI
+import MLX3DRuntime
 
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
@@ -67,13 +68,15 @@ struct ContentView: View {
                 .help("Export and reuse finished meshes")
                 .hoverEffect(.highlight)
 
-                Button {
-                    showParameters = true
-                } label: {
-                    Label("Parameters", systemImage: "slider.horizontal.3")
+                Group {
+                    Button {
+                        showParameters = true
+                    } label: {
+                        Label("Parameters", systemImage: "slider.horizontal.3")
+                    }
+                    .disabled(model.isGenerating)
+                    .hoverEffect(.highlight)
                 }
-                .disabled(model.isGenerating)
-                .hoverEffect(.highlight)
             }
         }
     }
@@ -119,26 +122,28 @@ struct ContentView: View {
     private var qualitySection: some View {
         @Bindable var model = appModel
         return VStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label("Quality", systemImage: "speedometer")
-                        .font(.headline)
-                        .fontWeight(.semibold)
-                    Spacer()
-                    Text(model.qualityPreset.subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Picker("Quality", selection: $model.qualityPreset) {
-                    ForEach(QualityPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
+            if model.generationModel == .shapE {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("Quality", systemImage: "speedometer")
+                            .font(.headline)
+                            .fontWeight(.semibold)
+                        Spacer()
+                        Text(model.qualityPreset.subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
+
+                    Picker("Quality", selection: $model.qualityPreset) {
+                        ForEach(QualityPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(model.isGenerating)
+                    .frame(minHeight: 48)
                 }
-                .pickerStyle(.segmented)
-                .disabled(model.isGenerating)
-                .frame(minHeight: 48)
             }
 
             Button {
@@ -166,7 +171,7 @@ struct ContentView: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+                    .strokeBorder(Color.mqSeparator, lineWidth: 1)
             )
             .hoverEffect(.highlight)
             .disabled(appModel.isGenerating)
@@ -194,6 +199,8 @@ struct ContentView: View {
                             .padding(.vertical, 15)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(.mqAccent)
+                    .foregroundStyle(Color.mqOnAccent)
                     .controlSize(.large)
                     .hoverEffect(.highlight)
                     .disabled(appModel.isDirectorBusy)
@@ -220,7 +227,8 @@ struct ContentView: View {
     }
 
     private var compiledSetReady: Bool {
-        guard let compiled = appModel.lastCompilation?.normalized() else { return false }
+        guard appModel.inputMode == .text, appModel.generationModel == .shapE,
+              let compiled = appModel.lastCompilation?.normalized() else { return false }
         return compiled.kind == .set && compiled.parts.count >= 2
     }
 
@@ -254,7 +262,8 @@ struct ContentView: View {
     }
 
     private func parametersSummary(_ model: AppModel) -> String {
-        "g \(String(format: "%.0f", model.guidanceScale)) · \(model.numInferenceSteps) steps · grid \(model.gridSize)"
+        if model.inputMode == .image { return model.imageSettingsSummary }
+        return "g \(String(format: "%.0f", model.guidanceScale)) · \(model.numInferenceSteps) steps · grid \(model.gridSize)"
     }
 }
 

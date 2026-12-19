@@ -13,6 +13,7 @@
 //   • Essentials first; advanced folded away until needed
 
 import SwiftUI
+import MLX3DRuntime
 
 // MARK: - Presentation style
 
@@ -49,11 +50,16 @@ struct ParameterControlsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    essentialsSection
+                    if appModel.inputMode == .text {
+                        essentialsSection
 
-                    SpatialDivider()
+                        SpatialDivider()
 
-                    advancedSection
+                        advancedSection
+                    } else {
+                        ImageModelControls(appModel: appModel)
+                    }
+
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 20)
@@ -86,7 +92,7 @@ struct ParameterControlsView: View {
                     .fontWeight(.semibold)
                 Text(appModel.isGenerating ? "Locked while generating" : "Quality first · fine-tune below")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
             }
             Spacer(minLength: 0)
         }
@@ -231,7 +237,7 @@ struct ParameterControlsView: View {
             HStack(spacing: 10) {
                 Image(systemName: "wrench.and.screwdriver")
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Advanced")
@@ -242,7 +248,7 @@ struct ParameterControlsView: View {
                          ? "Batch, grid, seed, and extract options"
                          : advancedSummary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                         .lineLimit(2)
                 }
                 Spacer(minLength: 0)
@@ -265,7 +271,7 @@ struct ParameterControlsView: View {
         Text(title.uppercased())
             .font(.caption)
             .fontWeight(.semibold)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.mqTextSecondary)
             .tracking(0.6)
     }
 }
@@ -307,7 +313,7 @@ private struct SpatialSliderRow: View {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .frame(width: 22)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -316,7 +322,7 @@ private struct SpatialSliderRow: View {
                         .fontWeight(.semibold)
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                 }
 
                 Spacer(minLength: 8)
@@ -334,7 +340,7 @@ private struct SpatialSliderRow: View {
             Slider(value: $value, in: range)
                 .frame(minHeight: 32)
                 .disabled(disabled)
-                .tint(.white.opacity(0.85))
+                .tint(.mqAccent)
         }
     }
 }
@@ -356,7 +362,7 @@ private struct SpatialPickerRow<Option: Hashable>: View {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .frame(width: 22)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -365,7 +371,7 @@ private struct SpatialPickerRow<Option: Hashable>: View {
                         .fontWeight(.semibold)
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                 }
 
                 Spacer(minLength: 8)
@@ -423,7 +429,7 @@ private struct SpatialSegmentButton: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(
                             isSelected
-                                ? Color.white.opacity(0.35)
+                                ? Color.mqSeparator
                                 : Color.clear,
                             lineWidth: 1
                         )
@@ -450,7 +456,7 @@ private struct SpatialSeedRow: View {
             HStack(spacing: 8) {
                 Image(systemName: "dice")
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .frame(width: 22)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -459,7 +465,7 @@ private struct SpatialSeedRow: View {
                         .fontWeight(.semibold)
                     Text("Base seed; batch uses seed, seed+1, …")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                 }
 
                 Spacer(minLength: 8)
@@ -522,7 +528,7 @@ private struct SpatialToggleRow: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: icon)
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                     .frame(width: 22)
                     .padding(.top, 2)
 
@@ -532,13 +538,13 @@ private struct SpatialToggleRow: View {
                         .fontWeight(.semibold)
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .disabled(disabled)
-        .tint(.white.opacity(0.85))
+        .tint(.mqAccent)
         .frame(minHeight: 44)
     }
 }
@@ -559,4 +565,118 @@ private struct SpatialDivider: View {
         .frame(width: 500)
         .padding(40)
         .environment(AppModel())
+}
+
+
+/// Common controls for photo generation in every shell.
+struct ImageModelControls: View {
+    @Bindable var appModel: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if appModel.generationModel == .tripoSR {
+                tripoControls
+            } else {
+                shapEControls
+            }
+
+            Divider()
+            let tripo = appModel.generationModel == .tripoSR
+            let grid = tripo ? $appModel.tripoSettings.gridSize : $appModel.gridSize
+            integerSlider("Mesh grid", grid, range: 32...512, suffix: "³")
+            HStack {
+                ForEach([64, 128, 256, 512], id: \.self) { size in
+                    Button("\(size)³") { grid.wrappedValue = size }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("Set mesh grid to \(size) cubed")
+                }
+            }
+            if grid.wrappedValue > 256 {
+                Text("Large grids use much more memory. Try 128³ or 256³ if generation stops.")
+                    .font(.caption).foregroundStyle(Color.mqWarning)
+            }
+            Picker("Query batch", selection: tripo ? $appModel.tripoSettings.queryBatchSize : $appModel.queryBatchSize) {
+                ForEach([512, 1024, 2048, 4096, 8192], id: \.self) { size in
+                    Text("\(size)").tag(size)
+                }
+#if os(macOS) && DEBUG
+                if !tripo { Text("16,384").tag(16_384) }
+#endif
+            }
+            .pickerStyle(.menu)
+            Toggle("GPU final extract", isOn: tripo ? $appModel.tripoSettings.usesGPU : $appModel.usesGPU)
+#if !os(visionOS)
+            Button("Reset \(tripo ? "TripoSR" : "Shap-E") settings") {
+                appModel.resetGenerationParameters()
+            }
+#endif
+        }
+        .toggleStyle(.switch)
+        .disabled(appModel.isGenerating || appModel.isProcessingImage)
+    }
+
+    private var tripoControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("TripoSR reconstruction", systemImage: "cube")
+                .font(.headline)
+            Picker("Image size", selection: $appModel.tripoSettings.imageSide) {
+                ForEach([256, 384, 512], id: \.self) { size in
+                    Text("\(size) px").tag(size)
+                }
+            }
+            .pickerStyle(.segmented)
+            integerSlider("Subject fill", $appModel.tripoSettings.foregroundPercent, range: 50...100, suffix: "%")
+            integerSlider("Background gray", $appModel.tripoSettings.backgroundPercent, range: 0...100, suffix: "%")
+            Text("The subject is centered on a square background. 0% is black and 100% is white.")
+                .font(.caption).foregroundStyle(.secondary)
+            integerSlider("Surface threshold", $appModel.tripoSettings.threshold, range: 1...50)
+            Text("Lower values retain more geometry. Higher values trim faint surfaces.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var shapEControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Shap-E · 224 px input", systemImage: "photo")
+                .font(.headline)
+            Toggle("Remove background", isOn: $appModel.removeImageBackground)
+            Text("Shap-E center-crops the photo. Keep the subject near the middle.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Guidance")
+                Spacer()
+                Text(appModel.guidanceScale, format: .number.precision(.fractionLength(1)))
+                    .monospacedDigit()
+            }
+            Slider(value: $appModel.guidanceScale, in: 1...30, step: 0.1) { Text("Guidance") }
+            integerSlider("Inference steps", $appModel.numInferenceSteps, range: 4...256)
+            Picker("Variations", selection: $appModel.batchSize) {
+                ForEach([1, 2, 4], id: \.self) { Text("\($0)").tag($0) }
+            }
+            .pickerStyle(.menu)
+            HStack {
+                Text("Seed")
+                TextField("Seed", value: $appModel.seed, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                Button("Random") { appModel.seed = Int.random(in: 0...999_999) }
+            }
+            Toggle("Live partials", isOn: $appModel.enableLivePartials)
+        }
+    }
+
+    private func integerSlider(_ title: String, _ value: Binding<Int>,
+                               range: ClosedRange<Double>, suffix: String = "") -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(value.wrappedValue)\(suffix)").monospacedDigit()
+            }
+            Slider(value: Binding(get: { Double(value.wrappedValue) },
+                                  set: { value.wrappedValue = Int($0.rounded()) }),
+                   in: range, step: 1) { Text(title) }
+                .accessibilityValue("\(value.wrappedValue)\(suffix)")
+        }
+    }
 }

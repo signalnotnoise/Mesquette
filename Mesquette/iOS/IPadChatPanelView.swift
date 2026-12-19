@@ -3,8 +3,7 @@
 
 #if os(iOS)
 import SwiftUI
-import PhotosUI
-import os
+import MLX3DRuntime
 
 /// Right-hand chat panel for iPad: history of prompts + parameter controls + input bar.
 struct IPadChatPanelView: View {
@@ -13,7 +12,6 @@ struct IPadChatPanelView: View {
     var onGenerateSet: (() -> Void)? = nil
 
     @State private var showParameters = false
-    @State private var selectedItem: PhotosPickerItem? = nil
 
     private var photoPickerTitle: String {
         appModel.inputImage == nil ? "Choose a photo" : "Change photo"
@@ -25,7 +23,7 @@ struct IPadChatPanelView: View {
             // ── Header ─────────────────────────────────────────────────
             HStack {
                 Image(systemName: "cube.transparent.fill")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
                 Text(AppIdentity.name)
                     .font(.headline)
                     .fontWeight(.semibold)
@@ -34,7 +32,7 @@ struct IPadChatPanelView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(.background.secondary)
+            .background(Color.mqSurface)
 
             Divider()
 
@@ -44,7 +42,7 @@ struct IPadChatPanelView: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if appModel.generationHistory.isEmpty {
                             Text("Describe a 3D model to generate it.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.mqTextSecondary)
                                 .font(.callout)
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -58,6 +56,7 @@ struct IPadChatPanelView: View {
                     }
                     .padding(12)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: appModel.generationOrder.count) {
                     if let lastID = appModel.generationOrder.last {
                         withAnimation {
@@ -73,8 +72,12 @@ struct IPadChatPanelView: View {
 
             // ── Parameter toggle ───────────────────────────────────────
             DisclosureGroup(isExpanded: $showParameters) {
-                IOSParameterControlsView(appModel: appModel)
-                    .padding(.top, 8)
+                ScrollView {
+                    IOSParameterControlsView(appModel: appModel)
+                        .padding(.top, 8)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .frame(maxHeight: 300)
             } label: {
                 Label("Parameters", systemImage: "slider.horizontal.3")
                     .font(.subheadline)
@@ -111,6 +114,12 @@ struct IPadChatPanelView: View {
                     .clipped()
             }
 
+            if appModel.inputMode == .image {
+                PhotoModelPicker(appModel: appModel)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+            }
+
             // ── Input bar ──────────────────────────────────────────────
             HStack(alignment: .bottom, spacing: 10) {
                 if appModel.inputMode == .text {
@@ -139,7 +148,7 @@ struct IPadChatPanelView: View {
                 } else {
                     let title = photoPickerTitle
                     HStack(spacing: 10) {
-                        if let img = appModel.inputImage {
+                        if let img = appModel.selectedImage {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFill()
@@ -163,12 +172,7 @@ struct IPadChatPanelView: View {
                                 .frame(width: 36, height: 36)
                         }
 
-                        PhotosPicker(selection: $selectedItem, matching: .images) {
-                            Text(title)
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .disabled(appModel.isGenerating || appModel.isProcessingImage)
+                        PhotoImportControls(appModel: appModel, title: title)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -188,7 +192,7 @@ struct IPadChatPanelView: View {
                 } else {
                     let isInputValid = !appModel.isDirectorBusy && (appModel.inputMode == .text ? !appModel.prompt.trimmingCharacters(
                         in: .whitespacesAndNewlines
-                    ).isEmpty : appModel.inputImage != nil)
+                    ).isEmpty : appModel.inputImage != nil && !appModel.isProcessingImage)
                     Button(action: onGenerate) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 36))
@@ -204,36 +208,7 @@ struct IPadChatPanelView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(.background.secondary)
-        }
-        .onChange(of: selectedItem) { _, newItem in
-            guard let newItem else { return }
-            appModel.isProcessingImage = true
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self),  // try?: pick failure keeps current image and resets isProcessing below; nothing to surface
-                   let rawImage = UIImage(data: data) {
-                    var finalImg = rawImage
-                    if let cgImage = rawImage.cgImage {
-                        do {
-                            if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
-                                finalImg = UIImage(cgImage: stripped)
-                            } else {
-                                Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Vision succeeded but returned nil mask.")
-                            }
-                        } catch {
-                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
-                        }
-                    }
-                    await MainActor.run {
-                        appModel.inputImage = finalImg
-                        appModel.isProcessingImage = false
-                    }
-                } else {
-                    await MainActor.run {
-                        appModel.isProcessingImage = false
-                    }
-                }
-            }
+            .background(Color.mqSurface)
         }
     }
 }
@@ -271,9 +246,9 @@ struct ChatBubbleView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(statusText)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.mqTextSecondary)
                     if let params = record.params, case .completed = record.status {
-                        Text("seed \(params.seed) · grid \(params.gridSize) · \(params.numInferenceSteps) steps")
+                        Text(params.summary)
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -303,8 +278,8 @@ struct ChatBubbleView: View {
     private var statusColor: Color {
         switch record.status {
         case .generating: return Color.secondary
-        case .completed:  return Color.green
-        case .failed:     return Color.red
+        case .completed:  return Color.mqSuccess
+        case .failed:     return Color.mqError
         }
     }
 
@@ -319,23 +294,48 @@ struct ChatBubbleView: View {
 
 // MARK: - Parameter controls (iPadOS)
 
+struct PhotoModelPicker: View {
+    @Bindable var appModel: AppModel
+
+    var body: some View {
+        Picker("Image model", selection: $appModel.generationModel) {
+            Text("Shap-E").tag(MLX3DBackend.shapE)
+            Text("TripoSR").tag(MLX3DBackend.tripoSR)
+        }
+        .pickerStyle(.segmented)
+        .disabled(appModel.isGenerating || appModel.isProcessingImage)
+    }
+}
+
 struct IOSParameterControlsView: View {
     @Bindable var appModel: AppModel
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack {
-                Text("Quality").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Picker("", selection: $appModel.qualityPreset) {
-                    ForEach(QualityPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
+            if appModel.generationModel == .shapE {
+                HStack {
+                    Text("Quality").font(.caption).foregroundStyle(Color.mqTextSecondary)
+                    Spacer()
+                    Picker("", selection: $appModel.qualityPreset) {
+                        ForEach(QualityPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 240)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 240)
             }
+            if appModel.inputMode == .image {
+                ImageModelControls(appModel: appModel)
+            } else {
+                textParameters
+            }
+        }
+        .disabled(appModel.isGenerating)
+    }
 
+    private var textParameters: some View {
+        VStack(spacing: 10) {
             paramRow("Guidance Scale", value: $appModel.guidanceScale, in: 1...30,
                      format: "%.1f")
             paramRow(
@@ -349,7 +349,7 @@ struct IOSParameterControlsView: View {
             )
 
             HStack {
-                Text("Grid Size").font(.caption).foregroundStyle(.secondary)
+                Text("Grid Size").font(.caption).foregroundStyle(Color.mqTextSecondary)
                 Slider(
                     value: Binding(
                         get: { Double(appModel.gridSize) },
@@ -363,7 +363,7 @@ struct IOSParameterControlsView: View {
             }
 
             HStack {
-                Text("Batch Size").font(.caption).foregroundStyle(.secondary)
+                Text("Batch Size").font(.caption).foregroundStyle(Color.mqTextSecondary)
                 Spacer()
                 Picker("", selection: $appModel.batchSize) {
                     ForEach([1, 2, 4], id: \.self) { Text("\($0)").tag($0) }
@@ -373,7 +373,7 @@ struct IOSParameterControlsView: View {
             }
 
             HStack {
-                Text("Seed").font(.caption).foregroundStyle(.secondary)
+                Text("Seed").font(.caption).foregroundStyle(Color.mqTextSecondary)
                 Spacer()
                 TextField("", value: $appModel.seed, format: .number)
                     .keyboardType(.numberPad)
@@ -386,14 +386,14 @@ struct IOSParameterControlsView: View {
             }
             
             HStack {
-                Text("GPU final extract").font(.caption).foregroundStyle(.secondary)
+                Text("GPU final extract").font(.caption).foregroundStyle(Color.mqTextSecondary)
                 Spacer()
                 Toggle("", isOn: $appModel.usesGPU)
                     .labelsHidden()
             }
 
             HStack {
-                Text("Live partials").font(.caption).foregroundStyle(.secondary)
+                Text("Live partials").font(.caption).foregroundStyle(Color.mqTextSecondary)
                 Spacer()
                 Toggle("", isOn: $appModel.enableLivePartials)
                     .labelsHidden()
@@ -405,7 +405,7 @@ struct IOSParameterControlsView: View {
     private func paramRow(_ label: String, value: Binding<Double>,
                           in range: ClosedRange<Double>, format: String) -> some View {
         HStack {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(Color.mqTextSecondary)
             Slider(value: value, in: range)
             Text(String(format: format, value.wrappedValue))
                 .font(.caption.monospacedDigit())

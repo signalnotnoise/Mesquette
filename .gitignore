@@ -24,10 +24,17 @@ dist/asset-packs/
 
 # App Store Connect upload credentials (copy from *.env.example)
 scripts/*.env
+.env
+.env.*
+!.env.example
+!*.env.example
 *.p8
 
 # Mac OS
 .DS_Store
+
+# Local MCP session token file (optional, user-selected)
+token.txt
 
 # ---------------------------------------------------
 # ML Models & Weights
@@ -45,3 +52,6 @@ runtime_bundle/
 *.onnx
 *.mlmodel
 *.mlpackage
+
+# Legacy FLiTo research weights (excluded from all builds)
+/Mesquette/flito-1step-mlx/

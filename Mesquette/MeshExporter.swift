@@ -3,6 +3,7 @@
 
 import Foundation
 import ModelIO
+import ImageIO
 import ShapERuntime
 import UniformTypeIdentifiers
 
@@ -78,7 +79,10 @@ nonisolated enum MeshExporter {
     /// exported as a PLY-style side channel is not used; instead we bake average
     /// albedo into the MTL for DCC previews.
     nonisolated static func exportOBJ(_ mesh: MeshResult, to url: URL) throws {
-        let geometry = try extractGeometry(from: mesh)
+        try exportOBJ(extractGeometry(from: mesh), to: url)
+    }
+
+    nonisolated static func exportOBJ(_ geometry: Geometry, to url: URL) throws {
         guard geometry.faceCount > 0 else { throw MeshExporterError.emptyMesh }
 
         let baseName = url.deletingPathExtension().lastPathComponent
@@ -152,22 +156,51 @@ nonisolated enum MeshExporter {
 
     /// Export USDZ via Model I/O (positions + indices; optional vertex colors).
     nonisolated static func exportUSDZ(_ mesh: MeshResult, to url: URL) throws {
-        let geometry = try extractGeometry(from: mesh)
+        try exportUSDZ(extractGeometry(from: mesh), to: url)
+    }
+
+    nonisolated static func exportUSDZ(_ geometry: Geometry, to url: URL) throws {
         guard geometry.faceCount > 0 else { throw MeshExporterError.emptyMesh }
 
-        let asset = try makeMDLAsset(geometry: geometry)
-        // Model I/O requires the destination directory to exist.
+        let (asset, texture) = try makeMDLAsset(geometry: geometry)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
+        // Model I/O can write binary USD even on systems without a USDZ writer.
+        let layer = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("usdc")
+        defer {
+            do { try FileManager.default.removeItem(at: layer) }
+            catch CocoaError.fileNoSuchFile { /* Export failed before creating the layer. */ }
+            catch { NSLog("USD layer cleanup failed: %@", error.localizedDescription) }
         }
         do {
-            try asset.export(to: url)
+            try asset.export(to: layer)
+            let data = try Data(contentsOf: layer, options: .mappedIfSafe)
+            // Model I/O omits metersPerUnit. Reference its default prim without
+            // changing the raw mesh coordinates or applying scene placement.
+            let root = """
+            #usda 1.0
+            (
+                defaultPrim = "Model"
+                metersPerUnit = 1
+                upAxis = "Y"
+            )
+            def Xform "Model" (
+                prepend references = @mesh.usdc@
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            ) {
+                \(texture == nil ? "" : texturedMaterial)
+            }
+
+            """
+            var entries = [("root.usda", Data(root.utf8)), ("mesh.usdc", data)]
+            if let texture { entries.append(("color.png", texture)) }
+            try ZipStore.write(entries: entries, to: url, alignForUSDZ: true)
         } catch {
-            throw MeshExporterError.exportFailed(error.localizedDescription)
+            let detail = (error as NSError).userInfo["MDLErrorKey"] as? String
+            throw MeshExporterError.exportFailed(detail ?? error.localizedDescription)
         }
     }
 
@@ -269,10 +302,67 @@ nonisolated enum MeshExporter {
 
     // MARK: - Model I/O
 
-    nonisolated private static func makeMDLAsset(geometry: Geometry) throws -> MDLAsset {
-        let allocator = MDLMeshBufferDataAllocator()
+    // Override Model I/O's default white material on the referenced mesh.
+    private static let texturedMaterial = """
+    rel material:binding = </Model/Color> (
+        bindMaterialAs = "strongerThanDescendants"
+    )
+    def Material "Color" {
+        token outputs:surface.connect = </Model/Color/Surface.outputs:surface>
+        def Shader "Surface" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Model/Color/Texture.outputs:rgb>
+            token outputs:surface
+        }
+        def Shader "Texture" {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @color.png@
+            token inputs:sourceColorSpace = "sRGB"
+            float2 inputs:st.connect = </Model/Color/UV.outputs:result>
+            float3 outputs:rgb
+        }
+        def Shader "UV" {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+    """
 
-        let positionData = geometry.positions.withUnsafeBufferPointer { Data(buffer: $0) }
+    private static func png(_ atlas: TriangleColorAtlas.BakedColourMesh) throws -> Data {
+        let data = NSMutableData()
+        guard let image = TriangleColorAtlas.makeCGImage(
+            pixels: atlas.pixels, width: atlas.texWidth, height: atlas.texHeight
+        ), let writer = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        else { throw MeshExporterError.exportFailed("Could not create the color texture.") }
+        CGImageDestinationAddImage(writer, image, nil)
+        guard CGImageDestinationFinalize(writer) else {
+            throw MeshExporterError.exportFailed("Could not encode the color texture.")
+        }
+        return data as Data
+    }
+
+    private static func makeMDLAsset(geometry: Geometry) throws -> (MDLAsset, Data?) {
+        let allocator = MDLMeshBufferDataAllocator()
+        var texture: Data?
+        var uvData: Data?
+        var indices = geometry.indices
+        let positionData: Data
+        if let colors = geometry.colors {
+            // Each face has its own UV block. Use texel centers to avoid sampling adjacent faces.
+            let positions = stride(from: 0, to: geometry.positions.count, by: 3).map { i in
+                SIMD3(geometry.positions[i], geometry.positions[i + 1], geometry.positions[i + 2])
+            }
+            let atlas = try TriangleColorAtlas.bakeVertexColorsPerTriangle(
+                positions: positions, indices: indices, colorsRGBA: colors, forExport: true
+            )
+            texture = try png(atlas)
+            uvData = atlas.uvs.withUnsafeBytes { Data($0) }
+            positionData = atlas.positions.withUnsafeBytes { Data($0) }
+            indices = atlas.indices
+        } else {
+            positionData = geometry.positions.withUnsafeBufferPointer { Data(buffer: $0) }
+        }
         let positionBuffer = allocator.newBuffer(with: positionData, type: .vertex)
 
         let descriptor = MDLVertexDescriptor()
@@ -283,16 +373,17 @@ nonisolated enum MeshExporter {
             bufferIndex: 0
         )
         descriptor.attributes[0] = positionAttr
-        descriptor.layouts[0] = MDLVertexBufferLayout(stride: MemoryLayout<Float>.size * 3)
+        let positionStride = uvData == nil ? 3 * MemoryLayout<Float>.size : MemoryLayout<SIMD3<Float>>.stride
+        descriptor.layouts[0] = MDLVertexBufferLayout(stride: positionStride)
 
         var vertexBuffers: [MDLMeshBuffer] = [positionBuffer]
 
-        if let colors = geometry.colors {
+        if let colors = geometry.colors, let uvData {
             // Pack RGB only for MDL (float3).
             var rgb = [Float]()
-            rgb.reserveCapacity(geometry.vertexCount * 3)
-            for i in 0..<geometry.vertexCount {
-                let base = i * 4
+            rgb.reserveCapacity(geometry.indices.count * 3)
+            for index in geometry.indices {
+                let base = Int(index) * 4
                 rgb.append(colors[base])
                 rgb.append(colors[base + 1])
                 rgb.append(colors[base + 2])
@@ -308,9 +399,14 @@ nonisolated enum MeshExporter {
             descriptor.attributes[1] = colorAttr
             descriptor.layouts[1] = MDLVertexBufferLayout(stride: MemoryLayout<Float>.size * 3)
             vertexBuffers.append(colorBuffer)
+            descriptor.attributes[2] = MDLVertexAttribute(
+                name: MDLVertexAttributeTextureCoordinate, format: .float2, offset: 0, bufferIndex: 2
+            )
+            descriptor.layouts[2] = MDLVertexBufferLayout(stride: MemoryLayout<SIMD2<Float>>.stride)
+            vertexBuffers.append(allocator.newBuffer(with: uvData, type: .vertex))
         }
 
-        let indexData = geometry.indices.withUnsafeBufferPointer { Data(buffer: $0) }
+        let indexData = indices.withUnsafeBufferPointer { Data(buffer: $0) }
         let indexBuffer = allocator.newBuffer(with: indexData, type: .index)
         let submesh = MDLSubmesh(
             indexBuffer: indexBuffer,
@@ -322,14 +418,14 @@ nonisolated enum MeshExporter {
 
         let mdlMesh = MDLMesh(
             vertexBuffers: vertexBuffers,
-            vertexCount: geometry.vertexCount,
+            vertexCount: positionData.count / positionStride,
             descriptor: descriptor,
             submeshes: [submesh]
         )
 
         let asset = MDLAsset(bufferAllocator: allocator)
         asset.add(mdlMesh)
-        return asset
+        return (asset, texture)
     }
 
     // MARK: - Helpers
@@ -370,7 +466,7 @@ extension UTType {
 
 /// Minimal ZIP writer (no compression) so OBJ + MTL travel as one file.
 nonisolated enum ZipStore {
-    nonisolated static func write(entries: [(String, Data)], to url: URL) throws {
+    nonisolated static func write(entries: [(String, Data)], to url: URL, alignForUSDZ: Bool = false) throws {
         guard !entries.isEmpty else {
             throw MeshExporterError.exportFailed("ZIP has no entries.")
         }
@@ -382,9 +478,11 @@ nonisolated enum ZipStore {
                 throw MeshExporterError.exportFailed("Invalid ZIP entry name.")
             }
             let crc = crc32(payload)
-            let offset = UInt32(local.count)
-            let size = UInt32(payload.count)
-            appendLocalFileHeader(to: &local, filename: filename, crc: crc, size: size)
+            guard let offset = UInt32(exactly: local.count),
+                  let size = UInt32(exactly: payload.count) else {
+                throw MeshExporterError.exportFailed("Mesh exceeds the ZIP size limit.")
+            }
+            appendLocalFileHeader(to: &local, filename: filename, crc: crc, size: size, alignForUSDZ: alignForUSDZ)
             local.append(payload)
             appendCentralDirectoryHeader(
                 to: &central,
@@ -394,7 +492,9 @@ nonisolated enum ZipStore {
                 localHeaderOffset: offset
             )
         }
-        let centralOffset = UInt32(local.count)
+        guard let centralOffset = UInt32(exactly: local.count) else {
+            throw MeshExporterError.exportFailed("Mesh exceeds the ZIP size limit.")
+        }
         let centralSize = UInt32(central.count)
         local.append(central)
         appendEndOfCentralDirectory(
@@ -406,7 +506,7 @@ nonisolated enum ZipStore {
         try local.write(to: url, options: .atomic)
     }
 
-    private static func appendLocalFileHeader(to data: inout Data, filename: Data, crc: UInt32, size: UInt32) {
+    private static func appendLocalFileHeader(to data: inout Data, filename: Data, crc: UInt32, size: UInt32, alignForUSDZ: Bool) {
         appendUInt32(&data, 0x04034b50)
         appendUInt16(&data, 20) // version needed
         appendUInt16(&data, 1 << 11) // UTF-8 names
@@ -417,8 +517,16 @@ nonisolated enum ZipStore {
         appendUInt32(&data, size)
         appendUInt32(&data, size)
         appendUInt16(&data, UInt16(filename.count))
-        appendUInt16(&data, 0)
+        // USDZ payloads start on 64-byte boundaries. Include the ZIP extra
+        // length (2), field ID (2) and field size (2) in the offset.
+        let padding = (64 - (data.count + filename.count + 6) % 64) % 64
+        appendUInt16(&data, alignForUSDZ ? UInt16(4 + padding) : 0)
         data.append(filename)
+        if alignForUSDZ {
+            appendUInt16(&data, 0x1986)
+            appendUInt16(&data, UInt16(padding))
+            data.append(Data(count: padding))
+        }
     }
 
     private static func appendCentralDirectoryHeader(

@@ -1,51 +1,60 @@
 {
-  "originHash": "f52e3af5c773b3bd4762c17b999eb24105e89af4b1ddeeb505df7a7f2d73cf3e",
-  "pins": [
+  "originHash" : "f52e3af5c773b3bd4762c17b999eb24105e89af4b1ddeeb505df7a7f2d73cf3e",
+  "pins" : [
     {
-      "identity": "mlx-swift",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/ml-explore/mlx-swift",
-      "state": {
-        "revision": "61b9e011e09a62b489f6bd647958f1555bdf2896",
-        "version": "0.31.3"
+      "identity" : "flito-mlx-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/signalnotnoise/flito-mlx-swift.git",
+      "state" : {
+        "revision" : "0420d7d2aac22bce0196b4cd605ab2c35b1c55db",
+        "version" : "0.1.0"
       }
     },
     {
-      "identity": "shap-e-mlx-swift",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/signalnotnoise/shap-e-mlx-swift.git",
-      "state": {
-        "revision": "962403e2ccef75a10c084c09c70c92899e93d328",
-        "version": "0.1.0"
+      "identity" : "mlx-3d-runtime-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/signalnotnoise/mlx-3d-runtime-swift",
+      "state" : {
+        "revision" : "0999ffb37292ec5db6e9b8ba5c0f8b7a94ea4f7c",
+        "version" : "0.3.0"
       }
     },
     {
-      "identity": "swift-numerics",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/apple/swift-numerics",
-      "state": {
-        "revision": "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
-        "version": "1.1.1"
+      "identity" : "mlx-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ml-explore/mlx-swift",
+      "state" : {
+        "revision" : "4838dd67987ffb10bfa75005cdf5f8766171d3e8",
+        "version" : "0.33.1"
       }
     },
     {
-      "identity": "triposr-mlx-swift",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/signalnotnoise/triposr-mlx-swift.git",
-      "state": {
-        "revision": "51994056febf3be5ed726e89de169037a2fbf6a6",
-        "version": "0.1.0"
+      "identity" : "shap-e-mlx-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/signalnotnoise/shap-e-mlx-swift.git",
+      "state" : {
+        "revision" : "cf0ecf71cbf024360d64bfac6c14ebc3d0239f7f",
+        "version" : "0.4.0"
       }
     },
     {
-      "identity": "mlx-3d-runtime-swift",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/signalnotnoise/mlx-3d-runtime-swift",
-      "state": {
-        "revision": "46f93ebb767052d9deec98ff262fbe8570bd91fa",
-        "version": "0.1.1"
+      "identity" : "swift-numerics",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-numerics",
+      "state" : {
+        "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
+        "version" : "1.1.1"
+      }
+    },
+    {
+      "identity" : "triposr-mlx-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/signalnotnoise/triposr-mlx-swift.git",
+      "state" : {
+        "revision" : "458d657912cfc2b7576cc4b18998837fd6214aba",
+        "version" : "0.2.0"
       }
     }
   ],
-  "version": 3
+  "version" : 3
 }

@@ -12,7 +12,7 @@ import UIKit
 #endif
 
 /// Shared SceneKit studio for macOS+iOS: scene install (floor/lights/camera),
-/// table planting with gravity pivot, shading modes, and camera rig application.
+/// table planting with local floor offset, shading modes, and camera rig application.
 enum SceneKitStudio {
 
     /// Build SceneKit geometry from a runtime mesh. Shared by the macOS and
@@ -84,11 +84,12 @@ enum SceneKitStudio {
         let floor = SCNPlane(width: 12, height: 12)
         let floorMat = SCNMaterial()
 #if os(macOS)
-        floorMat.diffuse.contents = NSColor(white: 0.28, alpha: 1)
+        floorMat.diffuse.contents = NSColor.mqViewport
 #else
-        floorMat.diffuse.contents = UIColor(white: 0.28, alpha: 1)
+        floorMat.diffuse.contents = UIColor.mqViewport
 #endif
-        floorMat.lightingModel = .phong
+        floorMat.lightingModel = .lambert
+        floorMat.multiply.contents = CGColor(gray: 0.72, alpha: 1)
         floorMat.isDoubleSided = true
         floor.materials = [floorMat]
         let floorNode = SCNNode(geometry: floor)
@@ -135,7 +136,7 @@ enum SceneKitStudio {
     /// Put the mesh at the pin. Floor pins snap the lowest vertex to y; lifted pins
     /// hover on the bbox center. Shap-E rotation is left alone — the user rotates.
     /// Geometry lives on a child named `sit-mesh` so later updates don't stomp
-    /// the wrapper's pivot / user rotation.
+    /// the wrapper's user rotation.
     static func plant(
         _ node: SCNNode,
         x: Float,
@@ -162,7 +163,7 @@ enum SceneKitStudio {
     ) {
         node.scale = SCNVector3(scale, scale, scale)
         node.setValue(y >= PlacementPin.airborneThreshold, forKey: attachCenterKey)
-        applyPivot(to: node)
+        alignMesh(to: node)
         node.position = SCNVector3(x, y, z)
         PlacementDebug.log(
             String(
@@ -196,7 +197,7 @@ enum SceneKitStudio {
         }
     }
 
-    /// Swap the mesh and refresh the gravity pivot. Wrapper position, rotation, and scale stay.
+    /// Swap the mesh and refresh the local floor offset. Wrapper position, rotation, and scale stay.
     static func replaceGeometry(_ wrapper: SCNNode, with geometry: SCNGeometry) {
         if let inner = wrapper.childNode(withName: "sit-mesh", recursively: false) {
             inner.geometry = geometry
@@ -207,23 +208,28 @@ enum SceneKitStudio {
             wrapper.geometry = nil
             wrapper.addChildNode(inner)
         }
-        applyPivot(to: wrapper)
+        alignMesh(to: wrapper)
     }
 
     private static let attachCenterKey = "mesquette.attachCenter"
 
     /// XZ center on the pin. Floor: lowest vertex. Airborne: bbox center.
-    private static func applyPivot(to wrapper: SCNNode) {
-        guard let meshNode = wrapper.childNode(withName: "sit-mesh", recursively: false) else {
+    private static func alignMesh(to wrapper: SCNNode) {
+        guard let meshNode = wrapper.childNode(withName: "sit-mesh", recursively: false),
+              let geometry = meshNode.geometry else {
             return
         }
         meshNode.eulerAngles = SCNVector3(0, 0, 0)
-        let (minVec, maxVec) = wrapper.boundingBox
+        // Read the raw geometry so a previous alignment cannot feed back
+        // into the next one when a preview is replaced or a pin moves.
+        let (minVec, maxVec) = geometry.boundingBox
         let cx = (minVec.x + maxVec.x) * 0.5
         let cz = (minVec.z + maxVec.z) * 0.5
         let attachCenter = wrapper.value(forKey: attachCenterKey) as? Bool ?? false
         let py = attachCenter ? (minVec.y + maxVec.y) * 0.5 : minVec.y
-        wrapper.pivot = SCNMatrix4MakeTranslation(cx, py, cz)
+        // Keep the wrapper origin at the anchor. A wrapper pivot can leave
+        // its offset unscaled in SceneKit world-coordinate conversions.
+        meshNode.position = SCNVector3(-cx, -py, -cz)
     }
 
     static func cameraInScene(_ view: SCNView) -> SCNNode? {
@@ -232,6 +238,11 @@ enum SceneKitStudio {
     }
 
     static func worldBounds(of nodes: [SCNNode]) -> (center: SIMD3<Float>, radius: Float)? {
+        guard let (low, high) = worldExtents(of: nodes) else { return nil }
+        return ((low + high) * 0.5, (high - low).max() * 0.5)
+    }
+
+    static func worldExtents(of nodes: [SCNNode]) -> (SIMD3<Float>, SIMD3<Float>)? {
         guard !nodes.isEmpty else { return nil }
 
         var minX = Float.greatestFiniteMagnitude
@@ -264,9 +275,7 @@ enum SceneKitStudio {
             }
         }
 
-        let center = SIMD3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5)
-        let radius = max(max(maxX - minX, maxY - minY), maxZ - minZ) * 0.5
-        return (center, radius)
+        return (SIMD3(minX, minY, minZ), SIMD3(maxX, maxY, maxZ))
     }
 
     static func apply(_ rig: StudioCameraRig, to view: SCNView, duration: TimeInterval) {

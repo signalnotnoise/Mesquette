@@ -37,9 +37,9 @@ struct DirectorAvailabilityView: View {
 
     private var dotColor: Color {
         switch appModel.directorAvailability {
-        case .available: return .green
+        case .available: return Color.mqSuccess
         case .checking: return .secondary
-        case .unavailable: return .orange
+        case .unavailable: return Color.mqWarning
         }
     }
 }

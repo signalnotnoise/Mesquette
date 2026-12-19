@@ -1,12 +1,22 @@
 {
-  "images" : [
+  "images": [
     {
-      "filename" : "Front.png",
-      "idiom" : "universal"
+      "idiom": "universal",
+      "filename": "Front.png"
+    },
+    {
+      "idiom": "universal",
+      "filename": "Front-dark.png",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
-  "info" : {
-    "author" : "xcode",
-    "version" : 1
+  "info": {
+    "author": "xcode",
+    "version": 1
   }
 }

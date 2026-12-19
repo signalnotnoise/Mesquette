@@ -3,8 +3,7 @@
 
 #if os(iOS)
 import SwiftUI
-import PhotosUI
-import os
+import MLX3DRuntime
 
 /// Small-screen layout: the 3D canvas is the full screen (Maps / Find My).
 /// Create lives in an in-window bottom panel that hugs the composer at peek, then
@@ -19,7 +18,6 @@ struct IPhoneContentView: View {
     @Binding var resetTrigger: Int
 
     @State private var panelLevel: PhonePanelLevel = .peek
-    @State private var selectedItem: PhotosPickerItem?
 
     private var hasVisibleMesh: Bool {
         appModel.generationHistory.contains { $0.latestMesh != nil }
@@ -38,6 +36,7 @@ struct IPhoneContentView: View {
                         resetTrigger: resetTrigger,
                         shadingMode: model.shadingMode
                     )
+                    .simultaneousGesture(TapGesture().onEnded { dismissEditingKeyboard() })
                     .ignoresSafeArea()
 
                     if !hasVisibleMesh && !model.isGenerating {
@@ -71,7 +70,6 @@ struct IPhoneContentView: View {
                 IPhoneCreatePanel(
                     appModel: model,
                     level: $panelLevel,
-                    selectedItem: $selectedItem,
                     onGenerate: { viewModel.generateMesh(appModel: model) },
                     onGenerateSet: { viewModel.generateMeshSet(appModel: model) }
                 )
@@ -81,7 +79,7 @@ struct IPhoneContentView: View {
                     isLandscape: verticalSizeClass == .compact
                 ))
                 .frame(maxWidth: .infinity)
-                .background(.regularMaterial)
+                .background(Color.mqSurface)
                 .clipShape(
                     UnevenRoundedRectangle(
                         topLeadingRadius: 24,
@@ -102,10 +100,7 @@ struct IPhoneContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
-        .onChange(of: selectedItem) { _, newItem in
-            loadPickedImage(newItem)
-        }
+        .background(Color.mqBackground.ignoresSafeArea())
         .onChange(of: model.isGenerating) { _, generating in
             if generating {
                 panelLevel = .peek
@@ -125,30 +120,6 @@ struct IPhoneContentView: View {
                     panelLevel = panelLevel.collapsed
                 }
             }
-    }
-
-    private func loadPickedImage(_ newItem: PhotosPickerItem?) {
-        guard let newItem else { return }
-        appModel.isProcessingImage = true
-        Task {
-            if let data = try? await newItem.loadTransferable(type: Data.self),  // try?: pick failure keeps current image and resets isProcessing below; nothing to surface
-               let rawImage = UIImage(data: data) {
-                var finalImg = rawImage
-                if let cgImage = rawImage.cgImage {
-                    do {
-                        if let stripped = try await ImageBackgroundRemoval.removeBackground(from: cgImage) {
-                            finalImg = UIImage(cgImage: stripped)
-                        }
-                    } catch {
-                        Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-                appModel.inputImage = finalImg
-                appModel.isProcessingImage = false
-            } else {
-                appModel.isProcessingImage = false
-            }
-        }
     }
 }
 
@@ -199,10 +170,10 @@ private struct IPhoneEmptyCanvasHint: View {
         VStack(spacing: 14) {
             Image(systemName: "cube.transparent")
                 .font(.system(size: 34, weight: .regular))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
             Text("Your 3D model will appear here")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.mqTextSecondary)
             Text("Describe something below, or start from an idea.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -240,7 +211,6 @@ private struct IPhoneEmptyCanvasHint: View {
 private struct IPhoneCreatePanel: View {
     @Bindable var appModel: AppModel
     @Binding var level: PhonePanelLevel
-    @Binding var selectedItem: PhotosPickerItem?
     let onGenerate: () -> Void
     var onGenerateSet: () -> Void = {}
 
@@ -267,8 +237,8 @@ private struct IPhoneCreatePanel: View {
                 if isLarge {
                     historyList
                 } else {
-                    createControls
-                    Spacer(minLength: 0)
+                    ScrollView { createControls }
+                        .scrollDismissesKeyboard(.interactively)
                 }
                 Divider()
             }
@@ -280,12 +250,17 @@ private struct IPhoneCreatePanel: View {
                 level = .create
             }
         }
+        .onChange(of: level) { _, newLevel in
+            if newLevel == .peek { isPromptFocused = false }
+        }
         .sheet(isPresented: $showParameters) {
             NavigationStack {
                 ScrollView {
                     IOSParameterControlsView(appModel: appModel)
                         .padding(16)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .keyboardDismissalToolbar()
                 .navigationTitle("Parameters")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -311,7 +286,7 @@ private struct IPhoneCreatePanel: View {
                      ? "Previous generations"
                      : "Text or photo → 3D model")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.mqTextSecondary)
             }
             Spacer()
             if !isLarge {
@@ -326,6 +301,7 @@ private struct IPhoneCreatePanel: View {
                 .accessibilityLabel("History")
             }
             Button {
+                isPromptFocused = false
                 showParameters = true
             } label: {
                 Image(systemName: "slider.horizontal.3")
@@ -354,23 +330,31 @@ private struct IPhoneCreatePanel: View {
             .disabled(appModel.isGenerating)
             .accessibilityLabel("Input mode")
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Quality")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text(appModel.qualityPreset.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Picker("Quality", selection: $appModel.qualityPreset) {
-                    ForEach(QualityPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
+            if appModel.inputMode == .image {
+                PhotoModelPicker(appModel: appModel)
+            }
+
+            if appModel.generationModel == .shapE {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Quality")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(appModel.qualityPreset.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Color.mqTextSecondary)
+                            .lineLimit(1)
                     }
+                    Picker("Quality", selection: $appModel.qualityPreset) {
+                        ForEach(QualityPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(appModel.isGenerating)
                 }
-                .pickerStyle(.segmented)
-                .disabled(appModel.isGenerating)
+            } else {
+                Text(appModel.imageSettingsSummary).font(.caption.monospacedDigit())
             }
 
             if appModel.inputMode == .text {
@@ -429,6 +413,13 @@ private struct IPhoneCreatePanel: View {
                 Label("Photo to 3D", systemImage: "photo")
                     .tag(AppModel.InputMode.image)
             }
+            if appModel.inputMode == .image {
+                Picker("Image model", selection: $appModel.generationModel) {
+                    Text("Shap-E").tag(MLX3DBackend.shapE)
+                    Text("TripoSR").tag(MLX3DBackend.tripoSR)
+                }
+                Button("Image settings") { showParameters = true }
+            }
         } label: {
             Image(systemName: appModel.inputMode == .text
                   ? "text.alignleft"
@@ -485,7 +476,7 @@ private struct IPhoneCreatePanel: View {
     private var imagePicker: some View {
         let title = photoPickerTitle
         return HStack(spacing: 10) {
-            if let img = appModel.inputImage {
+            if let img = appModel.selectedImage {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -497,17 +488,12 @@ private struct IPhoneCreatePanel: View {
                     .frame(width: 36, height: 36)
             }
 
-            PhotosPicker(selection: $selectedItem, matching: .images) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .disabled(appModel.isGenerating || appModel.isProcessingImage)
+            PhotoImportControls(appModel: appModel, title: title)
 
-            if appModel.inputImage != nil && !appModel.isGenerating {
+            if appModel.inputImage != nil && !appModel.isGenerating && !appModel.isProcessingImage {
                 Button {
                     appModel.inputImage = nil
-                    selectedItem = nil
+                    appModel.originalInputImage = nil
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.body)
@@ -555,7 +541,7 @@ private struct IPhoneCreatePanel: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if appModel.generationHistory.isEmpty {
                         Text("Generate a model and it will show up here.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.mqTextSecondary)
                             .font(.callout)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)

@@ -100,6 +100,7 @@ nonisolated enum HFBundleDownloader {
         defer { try? handle.close() }  // best-effort close; nothing actionable on failure
         var hasher = SHA256()
         while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            try Task.checkCancellation()
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
@@ -137,6 +138,103 @@ nonisolated enum HFBundleDownloader {
             if FileManager.default.fileExists(atPath: stampURL(in: bundle, scope: have).path) { return bundle }
         }
         return nil
+    }
+
+    // MARK: - FLiTo one-step research bundle
+
+    // Keep research weights restricted to the Mac Debug workflow.
+    #if os(macOS) && DEBUG
+    static let flitoRevision: String? = "dc4841fca79dfea4784e8bdd593f6136f004be81"
+    #else
+    static let flitoRevision: String? = nil
+    #endif
+    static let flitoManifestSHA256 = "91553e596bf327fd487c9d2a8c7d152247e5a7a7620f6cf8bf69cbf4f1b3e51c"
+    static let flitoRepoID = "signalNotNoise/flito-mlx"
+    static var flitoCache: URL {
+        downloadBase.appendingPathComponent("models/\(flitoRepoID)/\(flitoManifestSHA256)")
+    }
+
+    static func verifiedFLiToCache(at directory: URL = flitoCache) -> URL? {
+        let stamp = directory.appendingPathComponent(".verified.json")
+        // A missing or unreadable stamp means the cache needs verification.
+        let manifest = directory.appendingPathComponent("checksums.sha256")
+        guard let sums = try? Data(contentsOf: manifest), sums.count < 4096,
+              SHA256.hash(data: sums).map({ String(format: "%02x", $0) }).joined() == flitoManifestSHA256,
+              let entries = try? checksumEntries(in: String(decoding: sums, as: UTF8.self)),
+              let data = try? Data(contentsOf: stamp),
+              let files = try? JSONDecoder().decode([String: [Double]].self, from: data),
+              Set(files.keys) == Set(["checksums.sha256"] + entries.map(\.path)),
+              let current = try? flitoMetadata(directory, paths: Array(files.keys)),
+              files == current else { return nil }
+        return directory
+    }
+
+    private static func flitoMetadata(_ directory: URL, paths: [String]) throws -> [String: [Double]] {
+        var files: [String: [Double]] = [:]
+        for path in paths {
+            let url = directory.appendingPathComponent(path)
+            let info = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true,
+                  let size = info.fileSize, let date = info.contentModificationDate else {
+                throw HFBundleError.missingFile(path)
+            }
+            files[path] = [Double(size), date.timeIntervalSince1970]
+        }
+        return files
+    }
+
+    @concurrent static func resolveFLiTo(
+        from source: URL? = nil, cache: URL = flitoCache, revision: String? = flitoRevision,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let fm = FileManager.default
+        let manifest = "checksums.sha256"
+        try Task.checkCancellation()
+        if let cached = verifiedFLiToCache(at: cache) { return cached }
+        guard source != nil || (revision?.count == 40 && revision?.allSatisfy(\.isHexDigit) == true) else {
+            throw HFBundleError.missingFile("FLiTo research weights unavailable in this build.")
+        }
+        let staging = cache.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        do {
+            let sums = staging.appendingPathComponent(manifest)
+            if let source {
+                try fm.copyItem(at: source.appendingPathComponent(manifest), to: sums)
+            } else if let revision {
+                try await fetchFiles(repoID: flitoRepoID, revision: revision,
+                    entries: [.init(path: manifest, digest: flitoManifestSHA256)], into: staging, progress: nil)
+            }
+            guard try sha256Hex(of: sums) == flitoManifestSHA256 else {
+                throw HFBundleError.checksumMismatch(manifest)
+            }
+            let entries = try checksumEntries(in: String(contentsOf: sums, encoding: .utf8))
+            if let source {
+                for (index, entry) in entries.enumerated() {
+                    try Task.checkCancellation()
+                    let file = staging.appendingPathComponent(entry.path)
+                    try fm.copyItem(at: source.appendingPathComponent(entry.path), to: file)
+                    guard try sha256Hex(of: file) == entry.digest else {
+                        throw HFBundleError.checksumMismatch(entry.path)
+                    }
+                    progress(Double(index + 1) / Double(entries.count))
+                }
+            } else if let revision {
+                try await fetchFiles(repoID: flitoRepoID, revision: revision, entries: entries,
+                                     into: staging, progress: progress)
+            }
+            try Task.checkCancellation()
+            let metadata = try flitoMetadata(staging, paths: [manifest] + entries.map(\.path))
+            try JSONEncoder().encode(metadata).write(to: staging.appendingPathComponent(".verified.json"), options: .atomic)
+            if fm.fileExists(atPath: cache.path) { try fm.removeItem(at: cache) }
+            try fm.moveItem(at: staging, to: cache)
+            return cache
+        } catch {
+            if fm.fileExists(atPath: staging.path) {
+                do { try fm.removeItem(at: staging) }
+                catch { NSLog("FLiTo staging cleanup failed: %@", error.localizedDescription) }
+            }
+            throw error
+        }
     }
 
     // MARK: - TripoSR weights
@@ -270,6 +368,9 @@ nonisolated enum HFBundleDownloader {
         func register(taskID: Int, destination: URL, path: String, continuation: CheckedContinuation<Void, Error>) {
             lock.lock(); jobs[taskID] = Job(destination: destination, path: path, continuation: continuation); lock.unlock()
         }
+        func cancelBeforeResume(taskID: Int) {
+            take(taskID)?.continuation.resume(throwing: CancellationError())
+        }
         private func take(_ taskID: Int) -> Job? {
             lock.lock(); defer { lock.unlock() }
             return jobs.removeValue(forKey: taskID)
@@ -308,7 +409,13 @@ nonisolated enum HFBundleDownloader {
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             guard let job = take(task.taskIdentifier) else { return }
-            if let error { job.continuation.resume(throwing: error) } else { job.continuation.resume() }
+            if (error as? URLError)?.code == .cancelled {
+                job.continuation.resume(throwing: CancellationError())
+            } else if let error {
+                job.continuation.resume(throwing: error)
+            } else {
+                job.continuation.resume()
+            }
         }
     }
 
@@ -376,10 +483,20 @@ nonisolated enum HFBundleDownloader {
                             await byteProgress.add(useBytes ? (sizes[entry.path] ?? 0) : 1)
                             continue
                         }
-                        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                            let task = session.downloadTask(with: resolveURL(repoID: repoID, revision: revision, path: entry.path))
-                            delegate.register(taskID: task.taskIdentifier, destination: dest, path: entry.path, continuation: cont)
-                            task.resume()
+                        try Task.checkCancellation()
+                        let task = session.downloadTask(with: resolveURL(repoID: repoID, revision: revision, path: entry.path))
+                        try await withTaskCancellationHandler {
+                            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                                delegate.register(taskID: task.taskIdentifier, destination: dest, path: entry.path, continuation: cont)
+                                // Cancellation can precede registration, including the delegate callback.
+                                if Task.isCancelled {
+                                    delegate.cancelBeforeResume(taskID: task.taskIdentifier)
+                                } else {
+                                    task.resume()
+                                }
+                            }
+                        } onCancel: {
+                            task.cancel()
                         }
                         if !entry.digest.isEmpty {
                             guard try sha256Hex(of: dest) == entry.digest else {

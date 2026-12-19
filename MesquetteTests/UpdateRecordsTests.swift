@@ -1,9 +1,42 @@
 import XCTest
+#if os(macOS)
+import SceneKit
+#endif
 import ShapERuntime
 @testable import Mesquette
 
 @MainActor
 final class UpdateRecordsTests: XCTestCase {
+
+    #if os(macOS)
+    func testCameraLockPreservesUnpinnedDirectorEditUntilPlacementChanges() throws {
+        var record = GenerationRecord(prompt: "tower")
+        record.setID = UUID()
+        record.latestMesh = try tinyMesh(seed: 1)
+        record.placementScale = 1
+        record.offsetX = 0
+        let view = SCNView()
+        view.scene = SCNScene()
+        let coordinator = Mac3DPreviewView.Coordinator()
+        func refresh(locked: Bool) {
+            Mac3DPreviewView(records: [record], isLocked: locked, dragVertical: false, resetTrigger: 0)
+                .applyScene(to: view, coordinator: coordinator)
+        }
+        refresh(locked: false)
+        let node = try XCTUnwrap(coordinator.addedNodes[record.id])
+        coordinator.editFromDirector(node) {
+            $0.simdScale = SIMD3(repeating: 2)
+            $0.simdPosition = SIMD3(1, 2, 3)
+        }
+        refresh(locked: true)
+        XCTAssertEqual(node.simdScale.x, 2)
+        XCTAssertEqual(node.simdPosition, SIMD3(1, 2, 3))
+        record.offsetX = 4
+        refresh(locked: true)
+        XCTAssertEqual(node.simdScale.x, 1)
+        XCTAssertEqual(node.simdPosition.x, 4)
+    }
+    #endif
 
     private func tinyMesh(seed: Float) throws -> MeshResult {
         let verts: [Float] = [seed, 0, 0, seed + 1, 0, 0, seed, 1, 0]

@@ -4,6 +4,17 @@
 import Foundation
 import ShapERuntime
 
+/// TripoSR settings stay independent of Shap-E's diffusion presets.
+nonisolated struct TripoSettings: Sendable, Codable, Equatable {
+    var gridSize = 256
+    var imageSide = 512
+    var foregroundPercent = 85
+    var backgroundPercent = 50
+    var threshold = 25
+    var queryBatchSize = 8192
+    var usesGPU = true
+}
+
 /// Parameters used for a generation run (for library / iterate-from-this).
 struct GenerationParams: Sendable, Codable, Equatable {
     var qualityPreset: String
@@ -16,6 +27,15 @@ struct GenerationParams: Sendable, Codable, Equatable {
     var usesGPU: Bool
     var enableLivePartials: Bool
     var inputMode: String
+    var tripoSettings: TripoSettings?
+    var removeImageBackground: Bool?
+
+    var summary: String {
+        if let tripoSettings {
+            return "TripoSR · \(tripoSettings.imageSide) px · grid \(gridSize) · threshold \(tripoSettings.threshold)"
+        }
+        return "seed \(seed) · grid \(gridSize) · \(numInferenceSteps) steps"
+    }
 }
 
 /// A single entry in the generation history shown in the chat panel.

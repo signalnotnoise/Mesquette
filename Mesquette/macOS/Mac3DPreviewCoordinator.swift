@@ -45,6 +45,7 @@ extension Mac3DPreviewView {
 
         /// Tracks which GenerationRecord IDs have been added to the scene.
         /// Prevents updateNSView from re-adding (and thus resetting) existing nodes.
+        var directorCopies: [UUID: SCNNode] = [:]
         var addedNodes: [UUID: SCNNode] = [:]
         var lastMeshStamp: [UUID: PreviewMeshStamp] = [:]
         var lastTablePose: [UUID: AppliedTablePose] = [:]
@@ -71,6 +72,19 @@ extension Mac3DPreviewView {
 
         // MARK: Setup
 
+        func retireScene() {
+            pending = nil
+            scnView?.delegate = nil
+            scnView?.rendersContinuously = false
+            undoManager.removeAllActions()
+            for node in addedNodes.values { node.removeFromParentNode() }
+            for node in directorCopies.values { node.removeFromParentNode() }
+            addedNodes.removeAll()
+            directorCopies.removeAll()
+            lastMeshStamp.removeAll()
+            lastTablePose.removeAll()
+        }
+
         func scheduleApply() {
             guard !applyScheduled else { return }
             applyScheduled = true
@@ -90,6 +104,10 @@ extension Mac3DPreviewView {
             case tumble
             case pan
             case look
+        }
+
+        var acceptsViewportInput: Bool {
+            pending != nil && scnView?.isHiddenOrHasHiddenAncestor == false
         }
 
         func attach(to view: SCNView) {
@@ -117,7 +135,8 @@ extension Mac3DPreviewView {
             // ⌘Z  — undo last modification
             // ⌘⇧Z — redo
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, event.modifierFlags.contains(.command) else { return event }
+                guard let self, self.acceptsViewportInput, let window = self.scnView?.window, event.window === window,
+                      self.pending?.mcp?.requestingScene != true, event.modifierFlags.contains(.command) else { return event }
                 if event.characters == "z" && !event.modifierFlags.contains(.shift) {
                     self.undoManager.undo(); return nil
                 }
@@ -129,7 +148,7 @@ extension Mac3DPreviewView {
 
             // Option-scroll over a pin lifts it. Plain scroll stays camera zoom.
             scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                guard let self, let view = self.scnView, event.window === view.window else { return event }
+                guard let self, self.acceptsViewportInput, let view = self.scnView, event.window === view.window else { return event }
                 guard event.modifierFlags.contains(.option) else { return event }
                 let pt = view.convert(event.locationInWindow, from: nil)
                 let hits = view.hitTest(pt, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
@@ -167,7 +186,7 @@ extension Mac3DPreviewView {
         }
 
         func frameCamera(in view: SCNView, duration: TimeInterval) {
-            if let bounds = SceneKitStudio.worldBounds(of: Array(addedNodes.values)) {
+            if let bounds = SceneKitStudio.worldBounds(of: (Array(addedNodes.values) + directorCopies.values).filter { $0.parent != nil && !$0.isHidden }) {
                 rig.frame(center: bounds.center, radius: bounds.radius)
             } else {
                 let previous = rig.view
@@ -311,10 +330,38 @@ extension Mac3DPreviewView {
             return node
         }
 
+        var isManipulatingScene: Bool {
+            draggedNode != nil || rotatingNode != nil || draggedPinID != nil ||
+                cameraTracking != .none || !walkKeys.isEmpty
+        }
+
+        func editFromDirector(_ node: SCNNode, change: (SCNNode) -> Void) {
+            let before = snapshot(node)
+            change(node)
+            registerUndo(node: node, before: before, actionName: "Director Edit")
+        }
+
+        // Copies belong only to this viewport. Detached originals stay in
+        // addedNodes so the next history refresh cannot recreate them.
+        func setDirectorVisibility(_ visible: Bool, id: UUID, node: SCNNode, root: SCNNode, copy: Bool) {
+            if visible {
+                root.addChildNode(node)
+                if copy { directorCopies[id] = node }
+            } else {
+                node.removeFromParentNode()
+                if copy { directorCopies[id] = nil }
+            }
+            undoManager.registerUndo(withTarget: self) { [weak root] target in
+                guard let root else { return }
+                target.setDirectorVisibility(!visible, id: id, node: node, root: root, copy: copy)
+            }
+            undoManager.setActionName(visible ? "Add Model" : "Remove Model")
+        }
+
         // MARK: - Undo helpers
 
         private func snapshot(_ node: SCNNode) -> NodeTransform {
-            NodeTransform(position: node.position, eulerAngles: node.eulerAngles)
+            NodeTransform(position: node.position, eulerAngles: node.eulerAngles, scale: node.scale)
         }
 
         private func registerUndo(node: SCNNode, before: NodeTransform, actionName: String) {
@@ -324,6 +371,7 @@ extension Mac3DPreviewView {
                 SCNTransaction.animationDuration = 0.2
                 node.position    = before.position
                 node.eulerAngles = before.eulerAngles
+                node.scale = before.scale
                 SCNTransaction.commit()
                 target.registerRedo(node: node, after: after, before: before, actionName: actionName)
             }
@@ -336,6 +384,7 @@ extension Mac3DPreviewView {
                 SCNTransaction.animationDuration = 0.2
                 node.position    = after.position
                 node.eulerAngles = after.eulerAngles
+                node.scale = after.scale
                 SCNTransaction.commit()
                 target.registerUndo(node: node, before: before, actionName: actionName)
             }
@@ -539,6 +588,14 @@ extension Mac3DPreviewView {
             }
         }
 
+
+        func visibleMeshStats() -> (entities: Int, triangles: Int) {
+            guard let root = scnView?.scene?.rootNode else { return (0, 0) }
+            let visible = addedNodes.merging(directorCopies) { original, _ in original }
+                .values
+                .filter { $0.parent === root && !$0.isHidden }
+            return ViewportStatsModel.geometryCounts(of: Array(visible))
+        }
 
         // MARK: - Right-drag: rotate X + Y
 

@@ -5,6 +5,26 @@
 import SwiftUI
 import UIKit
 
+// The main layout and the phone's parameter sheet have separate toolbars.
+// Resigning the current field also handles number pads without a Return key.
+extension View {
+    func dismissEditingKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
+    }
+
+    func keyboardDismissalToolbar() -> some View {
+        toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { dismissEditingKeyboard() }
+                    .fontWeight(.semibold)
+                    .accessibilityHint("Dismisses the keyboard")
+            }
+        }
+    }
+}
+
 /// Root iOS layout. Regular width keeps the iPad split; compact width uses a
 /// phone canvas (full-width scene + bottom composer) so the inspector cannot
 /// clip the prompt field or starve the 3D view.
@@ -33,6 +53,7 @@ struct IPadContentView: View {
                 )
             }
         }
+        .keyboardDismissalToolbar()
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 viewModel.cancelInFlightGeneration()
@@ -59,6 +80,7 @@ struct IPadContentView: View {
                     resetTrigger:  resetTrigger,
                     shadingMode:   model.shadingMode
                 )
+                .simultaneousGesture(TapGesture().onEnded { dismissEditingKeyboard() })
                 .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
 
                 IOSViewportToolbar(
@@ -87,12 +109,12 @@ struct IPadContentView: View {
                     viewModel.generateMeshSet(appModel: model)
                 }
                 .frame(width: 340)
-                .background(.background)
+                .background(Color.mqSurface)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.22), value: isInspectorVisible)
-        .background(.background)
+        .background(Color.mqSurface)
         .edgesIgnoringSafeArea(.bottom)
     }
 }
@@ -197,12 +219,12 @@ struct IOSGeneratingOverlay: View {
                  ? "Generating… \(Int(progress * 100))%"
                  : "\(phaseLabel) · \(Int(progress * 100))%")
                 .font(.caption)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.mqTextPrimary)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
         }
         .padding(12)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.mqElevatedSurface, in: RoundedRectangle(cornerRadius: 10))
         .padding(16)
         .accessibilityElement(children: .combine)
     }
