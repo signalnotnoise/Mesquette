@@ -3,6 +3,7 @@ import XCTest
 import AppKit
 import Metal
 import MetalKit
+import MLX
 import MLX3DRuntime
 import FLiToRuntime
 @testable import Mesquette
@@ -171,6 +172,25 @@ final class FLiToStudioTests: XCTestCase {
         try await call("frameScene", fails: true)
     }
 
+    func testCancelledGPUWaitDoesNotBlockNextLoad() async throws {
+        let store = GenerationSessionStore()
+        try await store.acquireModelGPU()
+        let queued = Task { try await store.acquireModelGPU() }
+        while await store.waitingForModelGPU == 0 { await Task.yield() }
+        queued.cancel()
+        do {
+            try await queued.value
+            XCTFail("Cancelled waiter acquired the GPU")
+        } catch is CancellationError { }
+        let pending = await store.waitingForModelGPU
+        XCTAssertEqual(pending, 0)
+        let next = Task { try await store.acquireModelGPU() }
+        while await store.waitingForModelGPU == 0 { await Task.yield() }
+        await store.releaseModelGPU()
+        try await next.value
+        await store.releaseModelGPU()
+    }
+
     func testMissingModelFolder() async throws {
         let image = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8,
             bytesPerRow: 16, space: CGColorSpaceCreateDeviceRGB(),
@@ -199,6 +219,8 @@ final class FLiToStudioTests: XCTestCase {
         await job.value
         XCTAssertNil(studio.failure)
         XCTAssertFalse(model.isDirectorBusy)
+        XCTAssertEqual(MLX.Memory.cacheLimit, 256 * 1024 * 1024)
+        XCTAssertEqual(MLX.Memory.cacheMemory, 0)
         let preview = try XCTUnwrap(studio.result)
         let splats = preview
         let renderer = try XCTUnwrap(studio.renderer)
@@ -219,6 +241,7 @@ final class FLiToStudioTests: XCTestCase {
         let jobID = try XCTUnwrap(server.activeSplatJob)
         await studio.job?.value
         XCTAssertEqual(server.splatJobs[jobID]?["status"] as? String, "completed")
+        XCTAssertEqual(MLX.Memory.cacheMemory, 0)
         let scene = try XCTUnwrap(studio.result)
         XCTAssertEqual(scene.objects.count, 2)
         XCTAssertEqual(scene.objects.first?.source, preview.objects.first?.source)

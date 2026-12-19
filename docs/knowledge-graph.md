@@ -155,7 +155,7 @@ flowchart LR
   MacContentView --> GaussianViewport
   FLiToStudio -->|verify hashes in place| HFBundleDownloader
   FLiToStudio -->|photo and bundled model URL| GenerationSessionStore
-  GenerationSessionStore -->|BF16, optional cutout| FLiToRuntime
+  GenerationSessionStore -->|Evict ready models and clear MLX cache, then BF16 with optional cutout| FLiToRuntime
   FLiToRuntime -->|CPU snapshot| SplatPreview
   SplatPreview --> GaussianObject[Object snapshots and transforms]
   GaussianObject --> GaussianRenderer
@@ -264,7 +264,7 @@ Do not silently treat this as the pin path. Rewriting only `DirectorSystemPrompt
 | Weights | Shap-E **text300m** + CLIP ViT-L/14 77 tokens. Image pipeline (`clip_vision`, `image300m`) on first image generate |
 | Debug | No weights in the app (88 MB). First launch: `HFBundleDownloader` snapshot-downloads HF `signalNotNoise/shap-e-mlx` @ `d71f70a` (v0.1.0) into `Caches/huggingface`, SHA-256 verified + stamped for offline reuse. `scripts/fetch-weights.sh` remains only to stage `runtime_bundle/` for asset-pack packaging |
 | Release | Background Assets: `shap-e-text` essential, `shap-e-image` prefetch; HF fallback if packs unavailable. Never touch Background Assets without a team ID — `AssetPackManager` traps (does not throw) in ad-hoc builds; `RuntimeAssetLocator.hasTeamIdentifier` gates it (macOS: SecCode signing info; iOS/visionOS: embedded provisioning profile). Runtime pins are listed in §3 |
-| Load | `GenerationSessionStore` actor over `MLX3DSession`. iOS evicts the previous backend on Shap-E/TripoSR switches. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
+| Load | `GenerationSessionStore` actor over `MLX3DSession`. macOS caps the MLX buffer cache at 256 MiB, serializes Shap-E GPU loading with FLiTo after independent weight resolution and evicts FLiTo before clearing the cache on every exit. iOS evicts the previous backend on Shap-E/TripoSR switches. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
 | GPU | `MLXForegroundGPU` binds Metal on main after the app is active |
 | Preview | `RuntimeLaunchContext.isXcodePreview` skips MLX (PreviewShell abort) |
 | Export | USDZ packages a meter-based USDA root and binary USD mesh with 64-byte alignment. Colored meshes also bind a PNG diffuse texture via `TriangleColorAtlas`. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
@@ -326,7 +326,7 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 
 | Test file | Covers |
 |---|---|
-| `FLiToStudioTests` | Unpublished and untrusted bundles, MCP scene edits, four-view inspection, screenshot permissions, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
+| `FLiToStudioTests` | Unpublished and untrusted bundles, MCP scene edits, four-view inspection, screenshot permissions, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and GPU wait cancellation and optional real cache limit, cleanup and preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
 | `PinFillTests` | Bind/unbind, Yorkshire cast, 6 vs 21 leftover, identity, lantern height, amber bottle, pinIndex extras, extras slider max 15 |
 | `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model switching, original photo selection, parameter snapshots, runtime options and independent resets |
 | `ImageBackgroundRemovalTests` | TripoSR foreground prep: alpha bounds, square-canvas 0.85 ratio |

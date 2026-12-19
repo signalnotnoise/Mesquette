@@ -43,7 +43,7 @@
     { "id": "FLiToStudio", "type": "state", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Mac photo, optional cutout, bundled model and generation controls." },
     { "id": "GaussianObject", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "SplatPreview.Object contains immutable source arrays, UUID, position and uniform scale." },
     { "id": "SplatPreview", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Combines transformed objects for PLY export and Metal preview." },
-    { "id": "FLiToStudioTests", "type": "test", "path": "MesquetteTests/FLiToStudioTests.swift", "summary": "Routing, missing weights, color and optional real PLY round trip." },
+    { "id": "FLiToStudioTests", "type": "test", "path": "MesquetteTests/FLiToStudioTests.swift", "summary": "GPU wait cancellation, routing, missing weights, color and optional real MLX cache policy, cleanup and PLY round trip." },
     { "id": "StudioMCPServer", "type": "service", "path": "Mesquette/macOS/StudioMCPServer.swift", "summary": "StudioMCPControl wraps permission and error text, shows the verbatim URL for the per-window loopback HTTP listener, and optionally writes/clears a user-selected 0600 token file via StudioMCPTokenFile app-scoped bookmark. Manages token and capture permission." },
     { "id": "StudioMCPTools", "type": "viewport", "path": "Mesquette/macOS/StudioMCPTools.swift", "summary": "MCP JSON-RPC, locally confirmed in-place scene reset, session jobs, ViewportPart snapshot exports, scene queries, undoable viewport edits, camera and viewport PNG." },
     { "id": "StudioMCPTests", "type": "test", "path": "MesquetteTests/StudioMCPTests.swift", "summary": "Authenticated HTTP, New Scene consent, token file 0600 write/clear and error isolation, image upload and model routing, transformed world bounds, replacement and viewport export tests." },
@@ -76,7 +76,7 @@
     { "id": "PinAssignment", "type": "entity", "path": "Mesquette/Director/PinAssignment.swift", "summary": "One Shap-E job bound to pinID with inventoryID and route." },
     { "id": "GenerationRecord", "type": "entity", "path": "Mesquette/GenerationRecord.swift", "summary": "History mesh + pinID + inventoryID + planRoute + offsets." },
     { "id": "CompiledPrompt", "type": "entity", "path": "Mesquette/Director/CompiledPrompt.swift", "summary": "Compile output; normalized() caps 6 and drops ground-like parts." },
-    { "id": "GenerationSessionStore", "type": "runtime", "path": "Mesquette/GenerationSessionStore.swift", "summary": "Actor over MLX3DSession: Shap-E load epoch/retry, observable download progress, Mesh->MeshResult conversion. On iOS switching backends evicts the previous ready model." },
+    { "id": "GenerationSessionStore", "type": "runtime", "path": "Mesquette/GenerationSessionStore.swift", "summary": "Actor over MLX3DSession: Shap-E load epoch/retry, observable download progress, Mesh->MeshResult conversion. macOS limits the MLX buffer cache to 256 MiB. On iOS switching backends evicts the previous ready model." },
     { "id": "RuntimeAssetLocator", "type": "runtime", "path": "Mesquette/RuntimeAssetLocator.swift", "summary": "Resolution order bundled → Background Assets (team-ID gated; BA traps without one) → HF cache." },
     { "id": "HFBundleDownloader", "type": "runtime", "path": "Mesquette/HFBundleDownloader.swift", "summary": "Pinned HF snapshots via parallel fetcher (shap-e-mlx d71f70a, triposr-mlx 17a0c52); HTTP-status + family-coverage gates, SHA-256 verify + stamp." },
     { "id": "MeshExporter", "type": "export", "path": "Mesquette/MeshExporter.swift", "summary": "OBJ+MTL ZIP, 64-byte-aligned USDA root and USDC mesh with optional PNG base color inside USDZ, validatedFaceIndices." },
@@ -170,7 +170,7 @@
     { "from": "ViewportStatsTests", "to": "ViewportStats", "rel": "tests" }
   ],
   "flows": [
-    { "id": "mac-flito", "primary": false, "steps": ["Select FLiTo to switch the main viewport to Metal, choose a photo and verify flito-1step-mlx from Mac Debug app resources", "Generate BF16 splats via MLX3DSession and evict the model", "Append objects by UUID, arrange them and inspect four permitted Metal views, then export world-space PLY"] },
+    { "id": "mac-flito", "primary": false, "steps": ["Select FLiTo to switch the main viewport to Metal, choose a photo and verify flito-1step-mlx from Mac Debug app resources", "Wait only for active Shap-E GPU loading, evict ready models and clear the MLX cache before BF16 generation. Evict FLiTo and clear the cache after success, failure or cancellation", "Append objects by UUID, arrange them and inspect four permitted Metal views, then export world-space PLY"] },
     { "id": "mac-mcp", "primary": false, "steps": ["Enable MCP in the Mac studio", "Authenticate local POST", "Validate tool and live scene", "For createScene await local approval and any USDZ save before retiring the viewport and clearing history and pins", "Read bounds, edit unpinned nodes with undo, control camera or separately authorize capture, Shap-E text jobs, Shap-E or TripoSR image jobs or local snapshot exports"] },
     {
       "id": "image-generation",

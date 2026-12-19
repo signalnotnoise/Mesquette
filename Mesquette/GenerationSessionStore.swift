@@ -118,6 +118,46 @@ actor GenerationSessionStore {
     #if os(iOS)
     private var cachedTripoURL: URL?
     #endif
+    #if os(macOS)
+    // Actor methods can interleave at every await. Serialize only the model
+    // load and FLiTo residency windows, never network or disk resolution.
+    private var modelGPUInUse = false
+    private var gpuWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    var waitingForModelGPU: Int { gpuWaiters.count }
+
+    func acquireModelGPU() async throws {
+        try Task.checkCancellation()
+        guard modelGPUInUse else {
+            modelGPUInUse = true
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gpuWaiters.append((id, continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelGPUWait(id) }
+        }
+        // Cancellation can race the transfer of ownership.
+        if Task.isCancelled {
+            releaseModelGPU()
+            throw CancellationError()
+        }
+    }
+
+    private func cancelGPUWait(_ id: UUID) {
+        guard let index = gpuWaiters.firstIndex(where: { $0.id == id }) else { return }
+        gpuWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+
+    func releaseModelGPU() {
+        if gpuWaiters.isEmpty { modelGPUInUse = false }
+        else { gpuWaiters.removeFirst().continuation.resume() }
+    }
+    #endif
+
     private var shapELoadTask: Task<Void, Error>?
     private var shapELoadEpoch: UInt64 = 0
     private var shapEBundle: (bundle: URL, bpe: URL)?
@@ -220,9 +260,13 @@ actor GenerationSessionStore {
     }
 
     private func performShapELoad() async throws {
-        Self.applyDeviceCachePolicy()
         let sink = makeDownloadProgressSink()
         let resolved = try await resolveShapEBundle(progress: sink)
+        #if os(macOS)
+        try await acquireModelGPU()
+        defer { releaseModelGPU() }
+        #endif
+        Self.applyDeviceCachePolicy()
         #if os(iOS)
         if let url = cachedTripoURL {
             cachedTripoURL = nil
@@ -334,6 +378,9 @@ actor GenerationSessionStore {
         progress: (@Sendable (String, Int, Int, [MeshResult]?) -> Void)?
     ) async throws -> MeshResult {
         await MLXForegroundGPU.prepare()
+        #if os(macOS)
+        Self.applyDeviceCachePolicy()
+        #endif
         let weightsURL = try await HFBundleDownloader.resolveTripoSRWeights()
         #if os(iOS)
         // Let a launch preload finish before evicting its ready entry. A failed
@@ -368,8 +415,17 @@ actor GenerationSessionStore {
         }
         await MLXForegroundGPU.prepare()
         try Task.checkCancellation()
+        try await acquireModelGPU()
+        defer { releaseModelGPU() }
+        Self.applyDeviceCachePolicy()
+        await session.evictAll()
+        MLX.Memory.clearCache()
+        try Task.checkCancellation()
+
         let key = MLX3DModelKey.flito(modelBundleURL: bundle, precision: .bfloat16)
-        // Drop the large model after each job. The preview only needs the CPU snapshot.
+        // The preview owns a CPU snapshot. Release the model before draining
+        // its recycled Metal buffers, including on failure and cancellation.
+        defer { MLX.Memory.clearCache() }
         do {
             let result = try await session.imageToGaussians(
                 cgImage: image, modelBundleURL: bundle,
@@ -430,10 +486,9 @@ actor GenerationSessionStore {
     }
 
     /// `cacheLimit` is only the unused-buffer pool, not model weights.
-    /// Cap it once so jetsam does not see unbounded growth, but keep enough
-    /// to reuse transformer activations across Generate taps.
+    /// Apply before loading weights, including when the launch preload was skipped.
     nonisolated private static func applyDeviceCachePolicy() {
-#if os(iOS)
+#if os(iOS) || os(macOS)
         MLX.Memory.cacheLimit = 256 * 1024 * 1024
 #elseif os(visionOS)
         MLX.Memory.cacheLimit = 512 * 1024 * 1024
