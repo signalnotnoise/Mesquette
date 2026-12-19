@@ -25,8 +25,9 @@ extension StudioMCPServer {
             case .inspectGaussianScene:
                 description = "Inspect the whole FLiTo scene from front, right, rear and elevated angles. Returns four labeled PNGs without moving the camera. Requires screenshot permission."
             case .orbitGaussianCamera:
-                description = "FLiTo only. Set absolute camera yaw and pitch in degrees and zoom multiplier. Z is up."
-                properties = ["yaw": ["type": "number", "minimum": -360, "maximum": 360],
+                description = "FLiTo only. Set absolute camera yaw and pitch in degrees and zoom multiplier. Optional skybox enables or disables the dusk environment. Z is up."
+                properties = ["skybox": ["type": "boolean"],
+                              "yaw": ["type": "number", "minimum": -360, "maximum": 360],
                               "pitch": ["type": "number", "minimum": -88.8, "maximum": 88.8],
                               "zoom": ["type": "number", "minimum": 0.3, "maximum": 6]]
             case .exportGaussianPLY:
@@ -77,7 +78,8 @@ extension StudioMCPServer {
         }
 
         var requiredKeys: Set<String> {
-            self == .generateFromImage ? ["model", "imageBase64"] : Set(specification.properties.keys)
+            if self == .orbitGaussianCamera { return ["yaw", "pitch", "zoom"] }
+            return self == .generateFromImage ? ["model", "imageBase64"] : Set(specification.properties.keys)
         }
 
         var definition: JSON {
@@ -181,7 +183,7 @@ extension StudioMCPServer {
         if tool == .generateFromImage {
             guard allowImageGeneration else { throw Failure("Enable image generation in the MCP panel") }
             guard let model = appModel, !model.isDirectorBusy, !studio.busy,
-                  let bundle = FLiToStudio.bundledModel else { throw Failure("FLiTo unavailable or busy") }
+                  FLiToStudio.isAvailable else { throw Failure("FLiTo unavailable or busy") }
             guard args["model"] as? String == "flito", args["count"] == nil || number(args["count"]) == 1,
                   let encoded = args["imageBase64"] as? String, (4...8388608).contains(encoded.utf8.count),
                   encoded.utf8.count.isMultiple(of: 4) else { throw Failure("Expected one FLiTo PNG or JPEG") }
@@ -189,7 +191,7 @@ extension StudioMCPServer {
             let initial: JSON = ["jobId": job.uuidString, "entityIds": [entity.uuidString], "status": "running"]
             splatJobs[job] = initial
             activeSplatJob = job
-            studio.start(appModel: model, local: bundle, id: entity, encoded: encoded) { [weak self] status in
+            studio.start(appModel: model, id: entity, encoded: encoded) { [weak self] status in
                 guard let self, activeSplatJob == job else { return }
                 splatJobs[job]?["status"] = status
                 if status == "failed" { splatJobs[job]?["error"] = "FLiTo generation failed. Check the Mac inspector." }
@@ -235,6 +237,7 @@ extension StudioMCPServer {
                 ["id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale,
                  "splatCount": object.source.count]
             } ?? []
+            state["skybox"] = studio.skybox
             state["camera"] = studio.canvas?.camera
             return try text(state)
         }
@@ -271,6 +274,13 @@ extension StudioMCPServer {
                   let zoom = number(args["zoom"]), (0.3...6).contains(zoom) else {
                 throw Failure("Invalid yaw, pitch or zoom")
             }
+            if let value = args["skybox"] {
+                guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                    throw Failure("Expected a boolean skybox setting")
+                }
+                studio.skybox = flag.boolValue
+                canvas.skybox = studio.skybox
+            }
             canvas.orbit(yaw: yaw, pitch: pitch, zoom: zoom)
             return try text(["camera": canvas.camera])
         case .frameScene:
@@ -281,7 +291,8 @@ extension StudioMCPServer {
             capturingSplats = true
             defer { capturingSplats = false }
             let png = try await canvas.screenshot()
-            guard allowScreenshots, studio.isSelected, studio.renderer === renderer else {
+            guard allowScreenshots, studio.isSelected, studio.renderer === renderer,
+                  studio.canvas === canvas, canvas.renderer === renderer else {
                 throw Failure("Viewport or permission changed")
             }
             return ["type": "image", "mimeType": "image/png", "data": png]

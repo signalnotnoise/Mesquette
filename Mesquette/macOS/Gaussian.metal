@@ -2,7 +2,7 @@
 using namespace metal;
 
 struct Camera {
-    float4 right, up, back, center; // w: unused, unused, distance, radius
+    float4 right, up, back, center; // w: water scale, relative waterline, distance, radius
     float4 viewport; // width, height, focal length in pixels, SH coefficient count
 };
 
@@ -74,6 +74,15 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
     out[i].axisY = ndc * float2(0, sqrt(max(0.f, yy-m*m)));
     out[i].rgb = float4(shade(sh + i*count, count, normalize(p - cam.back.w*cam.back.xyz)), 1);
     out[i].opacity = opacity[i];
+    if (cam.right.w > 0) {
+        float haze = .25f * smoothstep(-.38f,.85f,-z / cam.center.w);
+        out[i].rgb.xyz = mix(out[i].rgb.xyz, float3(.64,.59,.72), haze);
+        // Feather the waterline in world space, independent of orbit and zoom.
+        float elevation = (p.z - cam.up.w) / cam.right.w;
+        out[i].opacity *= smoothstep(-.012f, .029f, elevation);
+        if (out[i].opacity == 0) return; // Keep bin counts in sync with orderGaussians.
+        out[i].rgb.xyz = mix(float3(.045,.2,.28), out[i].rgb.xyz, smoothstep(-.008f,.05f,elevation));
+    }
     uint bin = uint(saturate(0.5f + 0.5f*z/cam.center.w) * 65535);
     out[i].bin = bin;
     atomic_fetch_add_explicit(bins + bin, 1u, memory_order_relaxed);
@@ -128,4 +137,73 @@ fragment float4 gaussianFragment(Raster in [[stage_in]]) {
     if (r2 > 9) discard_fragment();
     float alpha = min(0.99f, in.color.a * exp(-0.5f * r2));
     return float4(in.color.rgb * alpha, alpha);
+}
+
+// A fullscreen triangle reconstructs the Z-up world ray, without camera translation.
+vertex float4 duskVertex(uint index [[vertex_id]]) {
+    return float4(index == 1 ? 3.f : -1.f, index == 2 ? 3.f : -1.f, 0, 1);
+}
+
+static float duskHash(float2 p) {
+    float3 v = fract(p.xyx * float3(.1031, .1030, .0973));
+    v += dot(v, v.yzx + 33.33f);
+    return fract((v.x + v.y) * v.z);
+}
+
+static float duskNoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3 - 2 * f);
+    return mix(mix(duskHash(i), duskHash(i + float2(1,0)), f.x),
+               mix(duskHash(i + float2(0,1)), duskHash(i + 1), f.x), f.y);
+}
+
+fragment half4 duskSky(float4 pixel [[position]], constant Camera &cam [[buffer(0)]],
+                       constant float &time [[buffer(1)]], texture2d<float> city [[texture(0)]],
+                       texture2d<float> reflection [[texture(1)]]) {
+    constexpr sampler linearClamp(filter::linear, address::clamp_to_edge);
+    float2 st = pixel.xy / cam.viewport.xy;
+    float2 uv = (pixel.xy - .5f * cam.viewport.xy) / cam.viewport.z;
+    float3 ray = normalize(uv.x * cam.right.xyz - uv.y * cam.up.xyz - cam.back.xyz);
+    float h = ray.z;
+    float glow = saturate(dot(ray, normalize(float3(-1, .54, 0))));
+    float3 horizon = mix(float3(.58,.42,.65), float3(1,.51,.43), glow * glow);
+    float3 sky = mix(horizon, float3(.12,.28,.68), smoothstep(0.f,.35f,h));
+    sky = mix(sky, float3(.012,.035,.18), smoothstep(.24f,.74f,h));
+
+    // Sample continuous directions instead of longitude, avoiding a seam at ±pi.
+    float2 p = ray.xy * 5 + ray.z * float2(2,28);
+    float cloud = .56f*duskNoise(p) + .29f*duskNoise(p*2.1f) + .15f*duskNoise(p*5.2f);
+    sky = mix(sky, float3(1,.57,.68), smoothstep(.48f,.84f,cloud) *
+              (1 - smoothstep(.1f,.49f,h)) * .66f);
+    float3 moon = normalize(float3(-1,-.49,.17));
+    float width = 1.f / cam.viewport.z;
+    float disc = 1 - smoothstep(.029f-width,.029f+width,distance(ray,moon));
+    float shade = smoothstep(.029f-width,.029f+width,distance(ray,normalize(moon+float3(0,-.013,.009))));
+    sky += .105f * exp(-24.f * distance(ray,moon));
+    sky = mix(sky, float3(1,.96,.82), disc * shade);
+
+    if (h < 0) {
+        // Intersect the same horizontal plane for every camera angle.
+        float3 eye = cam.back.xyz * (cam.back.w / cam.center.w);
+        float depth = max(0.f, eye.z - cam.up.w / cam.center.w) / max(-h, .001f);
+        float2 surface = eye.xy + depth * ray.xy;
+        // Fade unresolved ripples toward the horizon to prevent shimmer during orbit.
+        float visibility = 1 - smoothstep(3.f,14.f,depth);
+        float swell = duskNoise(surface * float2(32,9) + time * float2(.55,-.17)) - .5f;
+        float chop = duskNoise(surface * float2(95,22) + time * float2(-1.1,.31)) - .5f;
+        float ripple = (.64f * swell + .56f * chop) * visibility;
+        float3 water = mix(float3(.018,.12,.19), float3(.07,.32,.38), .5f + ripple);
+        water = mix(water, horizon, (.46f + .4f*ripple) * exp(14.f*h));
+        if (eye.z > cam.up.w / cam.center.w) {
+            float2 offset = float2(.014f * chop * visibility, .078f * ripple);
+            float4 reflected = reflection.sample(linearClamp, st + offset, level(0));
+            float strength = .68f * pow(saturate(1 + h), 1.25f);
+            // The transparent splat pass already premultiplied the reflected light.
+            water = water * (1 - strength * reflected.a)
+                  + strength * reflected.rgb * float3(.85,.94,1);
+        }
+        sky = mix(water, sky, smoothstep(-.006f,0.f,h));
+    }
+    float4 foreground = city.read(uint2(pixel.xy));
+    return half4(half3(foreground.rgb + sky * (1 - foreground.a)), 1);
 }

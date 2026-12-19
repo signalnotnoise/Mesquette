@@ -22,9 +22,9 @@ from `signalNotNoise/triposr-mlx`, checksum-verified).
 
 Select **Create → Model → FLiTo** to switch the main viewport to Metal. Select Shap-E or TripoSR to resume the mesh scene. Choose a photo or use the current original image. Enable **Remove background** for photos that need a foreground cutout. Keep it off for transparent PNGs.
 
-[Apple’s FLiTo terms](https://huggingface.co/apple/FLiTo/blob/main/LICENSE) limit use to noncommercial scientific research and academic development and exclude product development. Publication is on hold. Network retrieval is disabled.
+[Apple’s FLiTo terms](https://huggingface.co/apple/FLiTo/blob/main/LICENSE) limit use to noncommercial scientific research and academic development and exclude product development.
 
-Mac Debug builds embed the local, Git-ignored `Mesquette/flito-1step-mlx/` directory (about 5 GB). On a fresh clone, place the converted model, configuration, checksum manifest and license files there before building. Before first use per window the app verifies the pinned manifest and payload hashes in place. Release and other platform builds exclude them. Click **Generate splats** to render the Gaussian scene in Metal. Drag to orbit, scroll to zoom and double-click to reset the camera.
+Mac Debug downloads about 5 GB from [signalNotNoise/flito-mlx](https://huggingface.co/signalNotNoise/flito-mlx/tree/dc4841fca79dfea4784e8bdd593f6136f004be81) on first FLiTo generation through the inspector or MCP. Mesquette verifies the pinned checksum manifest and all ten files before caching them for offline reuse. No model folder is required in the project. Click **Generate splats** to render the Gaussian scene in Metal. Drag to orbit, scroll to zoom and double-click to reset the camera.
 
 Use **Export PLY…** before clearing the preview or closing the window. The binary 3D Gaussian PLY includes opacity, scale, rotation and spherical harmonics for use in a splat viewer. Choose another photo and click **Add to scene** to keep multiple objects together. **Clear scene** removes the temporary Gaussian objects. Mesh history stays separate.
 

@@ -18,6 +18,7 @@ struct MacContentView: View {
     @State private var mcp = StudioMCPServer()
     @State private var isPinning = false
     @State private var stats = ViewportStatsModel()
+    @State private var metalStats = ViewportStatsModel()
     @AppStorage("mesquette.showGenerationHistory") private var isHistoryVisible = false
     @AppStorage("mesquette.showViewportStats") private var isStatsVisible = false
 
@@ -66,7 +67,7 @@ struct MacContentView: View {
                     mcp.appModel = model
                     mcp.splats = splats
                     mcp.viewModel = viewModel
-                    stats.setActive(isStatsVisible)
+                    stats.setActive(isStatsVisible && !splats.isSelected)
                 }
                 .onDisappear {
                     model.macStudios.remove(ObjectIdentifier(mcp))
@@ -93,13 +94,32 @@ struct MacContentView: View {
                     ZStack {
                         Color.mqViewport
                         if let renderer = splats.renderer {
-                            GaussianViewport(renderer: renderer, studio: splats, failure: $splats.failure)
+                            GaussianViewport(renderer: renderer, studio: splats,
+                                             probe: isStatsVisible && splats.job == nil ? metalStats.probe : nil,
+                                             failure: $splats.failure)
                         } else if splats.job != nil {
                             ProgressView(splats.phase)
                         } else {
                             ContentUnavailableView("Gaussian preview", systemImage: "circle.hexagongrid.fill",
                                 description: Text("Choose an image and generate splats to preview it here."))
                         }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if isStatsVisible {
+                            ViewportStatsHUD(model: metalStats, splatCount: splats.result?.count ?? 0)
+                                .padding(12)
+                                .onAppear { metalStats.setActive(true) }
+                                .onDisappear { metalStats.setActive(false) }
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        ToolbarIconButton(
+                            icon: "speedometer", isActive: isStatsVisible,
+                            help: isStatsVisible ? "Hide performance HUD" : "Show FPS, app memory and splat count"
+                        ) { isStatsVisible.toggle() }
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        .padding(12)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         StudioMCPControl(server: mcp).padding(12)
@@ -113,7 +133,7 @@ struct MacContentView: View {
                     if isStatsVisible || model.isGenerating {
                         VStack(alignment: .leading, spacing: 8) {
                             if isStatsVisible {
-                                ViewportStatsHUD(snapshot: stats.snapshot)
+                                ViewportStatsHUD(model: stats)
                                     .transition(.opacity)
                             }
                             if model.isGenerating {

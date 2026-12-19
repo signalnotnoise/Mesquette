@@ -149,7 +149,7 @@ struct MacChatPanelView: View {
             )) {
                 Text("Shap-E").tag(MLX3DBackend.shapE)
                 Text("TripoSR").tag(MLX3DBackend.tripoSR)
-                if FLiToStudio.bundledModel != nil {
+                if FLiToStudio.isAvailable {
                     Text("FLiTo").tag(MLX3DBackend.flito)
                 }
             }
@@ -620,7 +620,7 @@ struct MacChatPanelView: View {
                         )
                     }
                 } catch {
-                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
+                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .private)")
                 }
             }
             await MainActor.run {

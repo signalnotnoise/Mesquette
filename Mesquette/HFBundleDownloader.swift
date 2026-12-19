@@ -142,25 +142,16 @@ nonisolated enum HFBundleDownloader {
 
     // MARK: - FLiTo one-step research bundle
 
-    // Publication is on hold. Set only to the reviewed 40-character Hub commit.
+    // Keep research weights restricted to the Mac Debug workflow.
+    #if os(macOS) && DEBUG
+    static let flitoRevision: String? = "dc4841fca79dfea4784e8bdd593f6136f004be81"
+    #else
     static let flitoRevision: String? = nil
+    #endif
     static let flitoManifestSHA256 = "91553e596bf327fd487c9d2a8c7d152247e5a7a7620f6cf8bf69cbf4f1b3e51c"
     static let flitoRepoID = "signalNotNoise/flito-mlx"
     static var flitoCache: URL {
         downloadBase.appendingPathComponent("models/\(flitoRepoID)/\(flitoManifestSHA256)")
-    }
-
-    // Verify in place. Signed Debug resources never need a second copy in Caches.
-    @concurrent static func verifyBundledFLiTo(at directory: URL) async throws {
-        let manifest = directory.appendingPathComponent("checksums.sha256")
-        guard try sha256Hex(of: manifest) == flitoManifestSHA256 else {
-            throw HFBundleError.checksumMismatch(manifest.lastPathComponent)
-        }
-        for entry in try checksumEntries(in: String(contentsOf: manifest, encoding: .utf8)) {
-            guard try sha256Hex(of: directory.appendingPathComponent(entry.path)) == entry.digest else {
-                throw HFBundleError.checksumMismatch(entry.path)
-            }
-        }
     }
 
     static func verifiedFLiToCache(at directory: URL = flitoCache) -> URL? {
@@ -193,18 +184,15 @@ nonisolated enum HFBundleDownloader {
     }
 
     @concurrent static func resolveFLiTo(
-        from source: URL?, cache: URL = flitoCache, revision: String? = flitoRevision,
+        from source: URL? = nil, cache: URL = flitoCache, revision: String? = flitoRevision,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
         let fm = FileManager.default
         let manifest = "checksums.sha256"
-        if let source, !fm.fileExists(atPath: source.appendingPathComponent(manifest).path) {
-            // Existing developer conversions are manual only. Never stamp or cache them.
-            return source
-        }
+        try Task.checkCancellation()
         if let cached = verifiedFLiToCache(at: cache) { return cached }
         guard source != nil || (revision?.count == 40 && revision?.allSatisfy(\.isHexDigit) == true) else {
-            throw HFBundleError.missingFile("FLiTo research bundle. Choose the local model folder.")
+            throw HFBundleError.missingFile("FLiTo research weights unavailable in this build.")
         }
         let staging = cache.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -380,6 +368,9 @@ nonisolated enum HFBundleDownloader {
         func register(taskID: Int, destination: URL, path: String, continuation: CheckedContinuation<Void, Error>) {
             lock.lock(); jobs[taskID] = Job(destination: destination, path: path, continuation: continuation); lock.unlock()
         }
+        func cancelBeforeResume(taskID: Int) {
+            take(taskID)?.continuation.resume(throwing: CancellationError())
+        }
         private func take(_ taskID: Int) -> Job? {
             lock.lock(); defer { lock.unlock() }
             return jobs.removeValue(forKey: taskID)
@@ -418,7 +409,13 @@ nonisolated enum HFBundleDownloader {
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             guard let job = take(task.taskIdentifier) else { return }
-            if let error { job.continuation.resume(throwing: error) } else { job.continuation.resume() }
+            if (error as? URLError)?.code == .cancelled {
+                job.continuation.resume(throwing: CancellationError())
+            } else if let error {
+                job.continuation.resume(throwing: error)
+            } else {
+                job.continuation.resume()
+            }
         }
     }
 
@@ -486,10 +483,20 @@ nonisolated enum HFBundleDownloader {
                             await byteProgress.add(useBytes ? (sizes[entry.path] ?? 0) : 1)
                             continue
                         }
-                        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                            let task = session.downloadTask(with: resolveURL(repoID: repoID, revision: revision, path: entry.path))
-                            delegate.register(taskID: task.taskIdentifier, destination: dest, path: entry.path, continuation: cont)
-                            task.resume()
+                        try Task.checkCancellation()
+                        let task = session.downloadTask(with: resolveURL(repoID: repoID, revision: revision, path: entry.path))
+                        try await withTaskCancellationHandler {
+                            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                                delegate.register(taskID: task.taskIdentifier, destination: dest, path: entry.path, continuation: cont)
+                                // Cancellation can precede registration, including the delegate callback.
+                                if Task.isCancelled {
+                                    delegate.cancelBeforeResume(taskID: task.taskIdentifier)
+                                } else {
+                                    task.resume()
+                                }
+                            }
+                        } onCancel: {
+                            task.cancel()
                         }
                         if !entry.digest.isEmpty {
                             guard try sha256Hex(of: dest) == entry.digest else {

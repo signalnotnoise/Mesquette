@@ -24,6 +24,10 @@ dist/asset-packs/
 
 # App Store Connect upload credentials (copy from *.env.example)
 scripts/*.env
+.env
+.env.*
+!.env.example
+!*.env.example
 *.p8
 
 # Mac OS
@@ -49,5 +53,5 @@ runtime_bundle/
 *.mlmodel
 *.mlpackage
 
-# Local FLiTo research bundle (Mac Debug only)
+# Legacy FLiTo research weights (excluded from all builds)
 /Mesquette/flito-1step-mlx/

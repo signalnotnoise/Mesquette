@@ -1,6 +1,7 @@
 #if os(macOS)
 import SwiftUI
 import MetalKit
+import CoreImage
 import Accelerate
 import FLiToRuntime
 
@@ -16,7 +17,7 @@ nonisolated final class GaussianRenderer {
     private let inputs: [MTLBuffer]
     private let bins, order, projected, arguments: MTLBuffer
     private let project, scan, sort: MTLComputePipelineState
-    private let render: MTLRenderPipelineState
+    private let render, sky: MTLRenderPipelineState
     private let count: Int
     private let coefficients: Float
     let minimum, maximum: SIMD3<Float>
@@ -36,7 +37,10 @@ nonisolated final class GaussianRenderer {
         self.device = gpu
         self.queue = queue
         count = data.count
-        coefficients = Float((data.shDegree + 1) * (data.shDegree + 1))
+        let coeffCount = (data.shDegree + 1) * (data.shDegree + 1)
+        let memoryError = Failure("Insufficient GPU memory for this splat preview.")
+        guard UInt64(data.count) * UInt64(coeffCount) <= UInt64(UInt32.max) else { throw memoryError }
+        coefficients = Float(coeffCount)
         var low = SIMD3<Float>.zero, high = low
         data.xyz.withUnsafeBufferPointer { xyz in
             guard let start = xyz.baseAddress else { return }
@@ -68,18 +72,24 @@ nonisolated final class GaussianRenderer {
         target.destinationRGBBlendFactor = .oneMinusSourceAlpha
         target.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         render = try gpu.makeRenderPipelineState(descriptor: descriptor)
-        let memoryError = Failure("Insufficient GPU memory for this splat preview.")
+        descriptor.vertexFunction = try function("duskVertex")
+        descriptor.fragmentFunction = try function("duskSky")
+        target.isBlendingEnabled = false
+        sky = try gpu.makeRenderPipelineState(descriptor: descriptor)
+        let maxBuffer = gpu.maxBufferLength
         inputs = try [data.xyz, data.scaling, data.quaternion, data.opacity, data.rgbSH].map { values in
             try Task.checkCancellation()
             return try values.withUnsafeBytes { bytes in
                 guard let base = bytes.baseAddress,
+                      bytes.count <= maxBuffer,
                       let buffer = gpu.makeBuffer(bytes: base, length: bytes.count, options: .storageModeShared)
                 else { throw memoryError }
                 return buffer
             }
         }
         func scratch(_ bytes: Int) throws -> MTLBuffer {
-            guard let buffer = gpu.makeBuffer(length: bytes, options: .storageModePrivate) else { throw memoryError }
+            guard bytes > 0, bytes <= maxBuffer,
+                  let buffer = gpu.makeBuffer(length: bytes, options: .storageModePrivate) else { throw memoryError }
             return buffer
         }
         bins = try scratch(65536 * 4)
@@ -88,49 +98,109 @@ nonisolated final class GaussianRenderer {
         arguments = try scratch(MemoryLayout<MTLDrawPrimitivesIndirectArguments>.stride)
     }
 
-    func frame(texture: MTLTexture, yaw: Float = 0, pitch: Float = 0, zoom: Float = 1,
+    // The display commits in order on the main actor. Offscreen captures never
+    // publish textures into this cache or displace the interactive camera.
+    @MainActor private var layers: (camera: [SIMD4<Float>], city: MTLTexture, reflection: MTLTexture)?
+
+    @MainActor func frame(texture: MTLTexture, yaw: Float = 0, pitch: Float = 0, zoom: Float = 1,
+               skybox: Bool = false, waterLevel: Float = 0.12,
+               time: Float = 0, interactive: Bool = false,
                background: MTLClearColor = MTLClearColorMake(0, 0, 0, 1)) throws -> MTLCommandBuffer {
         let failure = Failure("Could not encode the Gaussian preview.")
-        guard let cmd = queue.makeCommandBuffer(), let clear = cmd.makeBlitCommandEncoder() else { throw failure }
-        clear.fill(buffer: bins, range: 0..<bins.length, value: 0)
-        clear.endEncoding()
+        guard let cmd = queue.makeCommandBuffer() else { throw failure }
         // FLiTo uses Z up. Start on the positive X axis and orbit around Z.
         let right = SIMD3<Float>(-sin(yaw), cos(yaw), 0)
         let back = SIMD3<Float>(cos(yaw)*cos(pitch), sin(yaw)*cos(pitch), sin(pitch))
         let width = Float(texture.width), height = Float(texture.height)
-        let camera: [SIMD4<Float>] = [
-            SIMD4(right, 0), SIMD4(simd_cross(back, right), 0), SIMD4(back, radius * 2.6 / zoom),
+        // Limit the waterline to the bottom of even a very shallow scene.
+        let waterScale = skybox ? min(radius, maximum.z - minimum.z) : 0
+        let waterZ = minimum.z - center.z + waterScale * waterLevel
+        var camera: [SIMD4<Float>] = [
+            SIMD4(right, waterScale), SIMD4(simd_cross(back, right), waterZ), SIMD4(back, radius * 2.6 / zoom),
             SIMD4(center, radius), SIMD4(width, height, min(width, height) * 1.1, coefficients)
         ]
-        func compute(_ pipeline: MTLComputePipelineState, _ buffers: [MTLBuffer], _ threads: Int) throws {
-            guard let encoder = cmd.makeComputeCommandEncoder() else { throw failure }
-            encoder.setComputePipelineState(pipeline)
-            for (index, buffer) in buffers.enumerated() {
-                encoder.setBuffer(buffer, offset: 0, index: index)
-            }
-            if pipeline === project {
-                camera.withUnsafeBytes { raw in
-                    encoder.setBytes(raw.baseAddress!, length: raw.count, index: 7)
+        func drawSplats(into target: MTLTexture, clearColor: MTLClearColor) throws {
+            guard let clear = cmd.makeBlitCommandEncoder() else { throw failure }
+            clear.fill(buffer: bins, range: 0..<bins.length, value: 0)
+            clear.endEncoding()
+            func compute(_ pipeline: MTLComputePipelineState, _ buffers: [MTLBuffer], _ threads: Int) throws {
+                guard let encoder = cmd.makeComputeCommandEncoder() else { throw failure }
+                encoder.setComputePipelineState(pipeline)
+                for (index, buffer) in buffers.enumerated() {
+                    encoder.setBuffer(buffer, offset: 0, index: index)
                 }
+                if pipeline === project {
+                    camera.withUnsafeBytes { raw in
+                        encoder.setBytes(raw.baseAddress!, length: raw.count, index: 7)
+                    }
+                }
+                encoder.dispatchThreads(MTLSize(width: threads, height: 1, depth: 1),
+                                        threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                encoder.endEncoding()
             }
-            encoder.dispatchThreads(MTLSize(width: threads, height: 1, depth: 1),
-                                    threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            try compute(project, inputs + [projected, bins], count)
+            try compute(scan, [bins, arguments], 256)
+            try compute(sort, [projected, bins, order], count)
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].clearColor = clearColor
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = cmd.makeRenderCommandEncoder(descriptor: pass) else { throw failure }
+            encoder.setRenderPipelineState(render)
+            encoder.setVertexBuffer(projected, offset: 0, index: 0)
+            encoder.setVertexBuffer(order, offset: 0, index: 1)
+            encoder.drawPrimitives(type: .triangleStrip, indirectBuffer: arguments, indirectBufferOffset: 0)
             encoder.endEncoding()
         }
-        try compute(project, inputs + [projected, bins], count)
-        try compute(scan, [bins, arguments], 256)
-        try compute(sort, [projected, bins, order], count)
+        guard skybox else {
+            if interactive { layers = nil }
+            try drawSplats(into: texture, clearColor: background)
+            return cmd
+        }
+        let city, reflection: MTLTexture
+        if interactive, let layers, layers.camera == camera {
+            (city, reflection) = (layers.city, layers.reflection)
+        } else {
+            func layer(_ divisor: Int) throws -> MTLTexture {
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                    width: max(1, texture.width / divisor), height: max(1, texture.height / divisor), mipmapped: false)
+                descriptor.storageMode = .private
+                descriptor.usage = [.renderTarget, .shaderRead]
+                guard let target = device.makeTexture(descriptor: descriptor) else { throw failure }
+                return target
+            }
+            let transparent = MTLClearColorMake(0, 0, 0, 0)
+            city = try layer(1)
+            reflection = try layer(2)
+            try drawSplats(into: city, clearColor: transparent)
+            // Mirror the camera basis and origin across the world water plane.
+            // This also evaluates view-dependent SH from the reflected eye.
+            let original = camera
+            camera[1].z.negate()
+            camera[2].z.negate()
+            camera[3].z += 2 * waterZ
+            camera[1].w = -waterZ
+            camera[4] = SIMD4(Float(reflection.width), Float(reflection.height), camera[4].z / 2, coefficients)
+            try drawSplats(into: reflection, clearColor: transparent)
+            camera = original
+        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
-        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = background
         guard let encoder = cmd.makeRenderCommandEncoder(descriptor: pass) else { throw failure }
-        encoder.setRenderPipelineState(render)
-        encoder.setVertexBuffer(projected, offset: 0, index: 0)
-        encoder.setVertexBuffer(order, offset: 0, index: 1)
-        encoder.drawPrimitives(type: .triangleStrip, indirectBuffer: arguments, indirectBufferOffset: 0)
+        encoder.setRenderPipelineState(sky)
+        encoder.setFragmentTexture(city, index: 0)
+        encoder.setFragmentTexture(reflection, index: 1)
+        camera.withUnsafeBytes { raw in
+            encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 0)
+        }
+        var seconds = time
+        encoder.setFragmentBytes(&seconds, length: MemoryLayout<Float>.size, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        if interactive { layers = (camera, city, reflection) }
         return cmd
     }
 }
@@ -138,11 +208,34 @@ nonisolated final class GaussianRenderer {
 struct GaussianViewport: NSViewRepresentable {
     let renderer: GaussianRenderer
     let studio: FLiToStudio
+    let probe: ViewportRenderProbe?
     @Binding var failure: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
 
     final class Canvas: MTKView {
         var renderer: GaussianRenderer?
+        var skybox = false {
+            didSet { if skybox != oldValue { needsDisplay = true } }
+        }
+        var waterLevel: Float = 0.12 {
+            didSet { if waterLevel != oldValue { needsDisplay = true } }
+        }
+        var probe: ViewportRenderProbe? {
+            didSet { if oldValue !== probe { updatePlayback() } }
+        }
+        var animateWater = false {
+            didSet { if oldValue != animateWater { updatePlayback() } }
+        }
+        private let start = CACurrentMediaTime()
+        private var seconds: Float { animateWater ? Float(CACurrentMediaTime() - start) : 0 }
+
+        private func updatePlayback() {
+            let onDemand = probe == nil && !animateWater
+            isPaused = onDemand
+            enableSetNeedsDisplay = onDemand
+            needsDisplay = true
+        }
         var report: ((String) -> Void)?
         private var yaw: Float = 0, pitch: Float = 0, zoom: Float = 1
 
@@ -157,8 +250,9 @@ struct GaussianViewport: NSViewRepresentable {
             needsDisplay = true
         }
 
-        // Render only splats, never the surrounding window or controls.
+        // Render only the viewport, never the surrounding window or controls.
         func screenshot(angle: (yaw: Float, pitch: Float)? = nil) async throws -> String {
+            try Task.checkCancellation()
             guard let renderer, drawableSize.width > 0, drawableSize.height > 0 else {
                 throw GaussianRenderer.Failure("Gaussian viewport unavailable")
             }
@@ -169,37 +263,40 @@ struct GaussianViewport: NSViewRepresentable {
             let height = angle == nil ? h : 768
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
                                                                        width: width, height: height, mipmapped: false)
-            descriptor.usage = .renderTarget
+            descriptor.usage = [.renderTarget, .shaderRead]
             descriptor.storageMode = .shared
             guard let target = renderer.device.makeTexture(descriptor: descriptor) else {
                 throw GaussianRenderer.Failure("Could not allocate screenshot")
             }
             let command = try renderer.frame(texture: target, yaw: angle.map { $0.yaw * .pi / 180 } ?? yaw,
                                              pitch: angle.map { $0.pitch * .pi / 180 } ?? pitch,
-                                             zoom: angle == nil ? zoom : 1, background: clearColor)
+                                             zoom: angle == nil ? zoom : 1, skybox: skybox,
+                                             waterLevel: waterLevel, time: seconds, background: clearColor)
             let error: Error? = await withCheckedContinuation { continuation in
                 command.addCompletedHandler { continuation.resume(returning: $0.error) }
                 command.commit()
             }
             if let error { throw error }
-            var bytes = Data(count: width * height * 4)
-            bytes.withUnsafeMutableBytes { buffer in
-                if let address = buffer.baseAddress {
-                    target.getBytes(address, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-                }
+            try Task.checkCancellation()
+            // The render target is private to this capture and never written again.
+            // CIImage retains it lazily so readback and encoding can run off-main.
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let image = CIImage(mtlTexture: target, options: [.colorSpace: colorSpace]) else {
+                throw GaussianRenderer.Failure("Could not read screenshot")
             }
-            return try await Self.png(bytes, width: width, height: height)
+            return try await Self.png(image, colorSpace: colorSpace)
         }
 
-        @concurrent static func png(_ data: Data, width: Int, height: Int) async throws -> String {
-            let flags = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-            guard let provider = CGDataProvider(data: data as CFData),
-                  let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGBitmapInfo(rawValue: flags), provider: provider,
-                                      decode: nil, shouldInterpolate: false, intent: .defaultIntent),
-                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
-            else { throw GaussianRenderer.Failure("Could not encode screenshot") }
+        nonisolated private static let captureContext = CIContext(options: [.cacheIntermediates: false])
+
+        @concurrent private static func png(_ image: CIImage, colorSpace: CGColorSpace) async throws -> String {
+            try Task.checkCancellation()
+            // Metal starts at the top left, Core Image at the bottom left.
+            guard let png = captureContext.pngRepresentation(of: image.oriented(.downMirrored),
+                                                              format: .RGBA8, colorSpace: colorSpace) else {
+                throw GaussianRenderer.Failure("Could not encode screenshot")
+            }
+            try Task.checkCancellation()
             return png.base64EncodedString()
         }
 
@@ -207,7 +304,14 @@ struct GaussianViewport: NSViewRepresentable {
             guard let renderer, let drawable = currentDrawable else { return }
             do {
                 let command = try renderer.frame(texture: drawable.texture, yaw: yaw, pitch: pitch,
-                                                 zoom: zoom, background: clearColor)
+                                                 zoom: zoom, skybox: skybox,
+                                                 waterLevel: waterLevel, time: seconds, interactive: true,
+                                                 background: clearColor)
+                if let probe {
+                    drawable.addPresentedHandler { frame in
+                        probe.recordFrame(at: frame.presentedTime)
+                    }
+                }
                 command.present(drawable)
                 command.addCompletedHandler { [weak self] buffer in
                     if let message = buffer.error?.localizedDescription {
@@ -243,13 +347,29 @@ struct GaussianViewport: NSViewRepresentable {
         return canvas
     }
 
+    static func dismantleNSView(_ view: Canvas, coordinator: ()) {
+        view.animateWater = false
+        view.probe = nil
+        view.renderer = nil
+    }
+
     func updateNSView(_ view: Canvas, context: Context) {
         studio.canvas = view
+        let sceneChanged = view.renderer !== renderer
         view.renderer = renderer
+        view.skybox = studio.skybox
+        view.waterLevel = studio.waterLevel
+        view.animateWater = studio.skybox && !reduceMotion && studio.job == nil
+        view.probe = probe
         view.report = { failure = $0 }
         let color = scheme.studioColor(.mqViewport)
-        view.clearColor = MTLClearColorMake(color.redComponent, color.greenComponent, color.blueComponent, 1)
-        view.needsDisplay = true
+        let previous = view.clearColor
+        let colorChanged = previous.red != color.redComponent || previous.green != color.greenComponent
+            || previous.blue != color.blueComponent || previous.alpha != 1
+        if colorChanged {
+            view.clearColor = MTLClearColorMake(color.redComponent, color.greenComponent, color.blueComponent, 1)
+        }
+        if sceneChanged || colorChanged { view.needsDisplay = true }
     }
 }
 #endif

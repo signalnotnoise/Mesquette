@@ -163,7 +163,7 @@ struct PromptInputView: View {
                 do {
                     pickedData = try await newItem?.loadTransferable(type: Data.self)
                 } catch {
-                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Image pick failed: \(error.localizedDescription, privacy: .public)")
+                    Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Image pick failed: \(error.localizedDescription, privacy: .private)")
                     pickedData = nil
                 }
                 if let data = pickedData,
@@ -175,7 +175,7 @@ struct PromptInputView: View {
                                 finalImg = UIImage(cgImage: stripped)
                             }
                         } catch {
-                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .public)")
+                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Background removal failed: \(error.localizedDescription, privacy: .private)")
                         }
                     }
                     await MainActor.run {

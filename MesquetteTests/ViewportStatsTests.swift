@@ -1,5 +1,6 @@
 #if os(macOS)
 import SceneKit
+import MetalKit
 import XCTest
 @testable import Mesquette
 
@@ -36,6 +37,30 @@ final class ViewportStatsTests: XCTestCase {
         XCTAssertNil(tracker.fps(at: 5.01))
         tracker.recordFrame(at: 5.0 + 1.0 / 60.0)
         XCTAssertEqual(tracker.fps(at: 5.02) ?? 0, 60.0, accuracy: 0.5)
+    }
+
+    func testMetalHUDTracksPresentationsAndReturnsToOnDemand() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let canvas = GaussianViewport.Canvas(frame: .zero, device: device)
+        let stats = ViewportStatsModel()
+        canvas.probe = stats.probe
+        XCTAssertFalse(canvas.isPaused)
+        XCTAssertFalse(canvas.enableSetNeedsDisplay)
+        let now = CACurrentMediaTime()
+        stats.probe.recordFrame(at: now - 1.0 / 60)
+        stats.probe.recordFrame(at: now)
+        stats.setActive(true)
+        XCTAssertEqual(try XCTUnwrap(stats.snapshot.fps), 60, accuracy: 0.1)
+        XCTAssertNotNil(stats.snapshot.memoryBytes)
+        canvas.probe = nil
+        stats.setActive(false)
+        XCTAssertTrue(canvas.isPaused)
+        XCTAssertTrue(canvas.enableSetNeedsDisplay)
+        XCTAssertNil(stats.probe.sampleFPS())
+        canvas.animateWater = true
+        XCTAssertFalse(canvas.isPaused)
+        canvas.animateWater = false
+        XCTAssertTrue(canvas.isPaused)
     }
 
     func testSnapshotFormatting() {

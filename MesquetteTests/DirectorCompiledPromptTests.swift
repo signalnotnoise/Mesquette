@@ -111,7 +111,7 @@ final class DirectorCompiledPromptTests: XCTestCase {
     }
 
     func testNormalizedDropsTrackKeepsCars() {
-        var compiled = CompiledPrompt(
+        let compiled = CompiledPrompt(
             kind: .set,
             title: "Race",
             shapEPrompt: "cars",

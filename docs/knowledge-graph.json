@@ -1,6 +1,6 @@
 {
   "schema": "mesquette.knowledge-graph.v1",
-  "generated": "2026-11-25",
+  "generated": "2026-12-19",
   "branch": "feature/mcp-director",
   "product": {
     "name": "Mesquette",
@@ -35,20 +35,20 @@
     { "id": "triposr-image-only", "text": "TripoSR is image-to-3D only. Mac, iOS and visionOS pickers force image mode. Each platform retains the source photo for cutout and creates one output record; text, Compile, and pin scenes always run on Shap-E." }
   ],
   "nodes": [
-    { "id": "GaussianViewport", "type": "ui", "path": "Mesquette/macOS/GaussianRenderer.swift", "summary": "MTKView canvas with on-demand orbit, zoom and reset." },
-    { "id": "GaussianRenderer", "type": "viewport", "path": "Mesquette/macOS/GaussianRenderer.swift", "summary": "Metal pipelines, buffers, Z-up orbit camera and indirect Gaussian drawing." },
-    { "id": "GaussianShaders", "type": "viewport", "path": "Mesquette/macOS/Gaussian.metal", "summary": "Project ellipses, evaluate SH through degree 3, bin depth and blend back to front." },
+    { "id": "GaussianViewport", "type": "ui", "path": "Mesquette/macOS/GaussianRenderer.swift", "summary": "MTKView canvas with orbit, zoom, reset and cancellable off-main screenshot readback and encoding." },
+    { "id": "GaussianRenderer", "type": "viewport", "path": "Mesquette/macOS/GaussianRenderer.swift", "summary": "Metal pipelines, maxBufferLength-checked buffers, Z-up orbit camera, cached foreground and reflected views for animated dusk water, skybox shared by screenshots and indirect Gaussian drawing." },
+    { "id": "GaussianShaders", "type": "viewport", "path": "Mesquette/macOS/Gaussian.metal", "summary": "Project ellipses, evaluate SH through degree 3, bin depth and blend back to front over optional directional sky, distance haze and animated ripples sampling mirrored splats." },
     { "id": "MacContentView", "type": "ui", "path": "Mesquette/macOS/MacContentView.swift", "summary": "Window switches between retained mesh scene and Metal preview." },
     { "id": "FLiToControls", "type": "ui", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Image-only sidebar and PLY export." },
-    { "id": "FLiToStudio", "type": "state", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Mac photo, optional cutout, bundled model and generation controls." },
+    { "id": "FLiToStudio", "type": "state", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Mac photo, optional cutout, verified Hugging Face cache and generation controls." },
     { "id": "GaussianObject", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "SplatPreview.Object contains immutable source arrays, UUID, position and uniform scale." },
-    { "id": "SplatPreview", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Combines transformed objects for PLY export and Metal preview." },
-    { "id": "FLiToStudioTests", "type": "test", "path": "MesquetteTests/FLiToStudioTests.swift", "summary": "GPU wait cancellation, routing, missing weights, color and optional real MLX cache policy, cleanup and PLY round trip." },
+    { "id": "SplatPreview", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Checks peak memory before combining transformed objects for PLY export and Metal preview." },
+    { "id": "FLiToStudioTests", "type": "test", "path": "MesquetteTests/FLiToStudioTests.swift", "summary": "Screenshot cancellation and image orientation, skybox orbit, reflected color, ripple animation and waterline rendering, GPU wait cancellation, scene memory budget, routing, missing weights, color and optional real MLX cache policy, cleanup and PLY round trip." },
     { "id": "StudioMCPServer", "type": "service", "path": "Mesquette/macOS/StudioMCPServer.swift", "summary": "StudioMCPControl wraps permission and error text, shows the verbatim URL for the per-window loopback HTTP listener, and optionally writes/clears a user-selected 0600 token file via StudioMCPTokenFile app-scoped bookmark. Manages token and capture permission." },
     { "id": "StudioMCPTools", "type": "viewport", "path": "Mesquette/macOS/StudioMCPTools.swift", "summary": "MCP JSON-RPC, locally confirmed in-place scene reset, session jobs, ViewportPart snapshot exports, scene queries, undoable viewport edits, camera and viewport PNG." },
     { "id": "StudioMCPTests", "type": "test", "path": "MesquetteTests/StudioMCPTests.swift", "summary": "Authenticated HTTP, New Scene consent, token file 0600 write/clear and error isolation, image upload and model routing, transformed world bounds, replacement and viewport export tests." },
-    { "id": "ViewportStats", "type": "viewport", "path": "Mesquette/macOS/ViewportStats.swift", "summary": "Mac opt-in SwiftUI performance HUD: SceneKit render probe FPS, task_vm_info phys_footprint RAM, and visible mesh/triangle counts." },
-    { "id": "ViewportStatsTests", "type": "test", "path": "MesquetteTests/ViewportStatsTests.swift", "summary": "Unit tests for FrameRateTracker, ProcessMemoryReader, snapshot formatting, and visible mesh/triangle counting." },
+    { "id": "ViewportStats", "type": "viewport", "path": "Mesquette/macOS/ViewportStats.swift", "summary": "Mac opt-in SwiftUI performance HUD: SceneKit render or Metal presentation FPS, process physical footprint and mesh/triangle or splat counts." },
+    { "id": "ViewportStatsTests", "type": "test", "path": "MesquetteTests/ViewportStatsTests.swift", "summary": "Unit tests for Metal HUD activation, FrameRateTracker, ProcessMemoryReader, snapshot formatting, and visible mesh/triangle counting." },
     { "id": "Theme", "type": "ui", "path": "Mesquette/Theme.swift", "summary": "Plaster & Pin catalog colors and macOS SceneKit appearance resolution." },
     { "id": "SplashView", "type": "ui", "path": "Mesquette/SplashView.swift", "summary": "Point-cloud M during load, static mark for Reduce Motion; readiness or Skip opens studio." },
     { "id": "ImageModelControls", "type": "ui", "path": "Mesquette/Components/ParameterControlsView.swift", "summary": "Shared photo parameters for the selected backend. Mac Debug offers 16384 for Shap-E queries." },
@@ -60,7 +60,7 @@
     { "id": "TripoSettings", "type": "state", "path": "Mesquette/GenerationRecord.swift", "summary": "TripoSR photo preprocessing and extraction options, saved with each run." },
     { "id": "TripoSR", "type": "model", "summary": "Single-photo mesh reconstruction through MLX3DSession." },
     { "id": "AppModel", "type": "state", "path": "Mesquette/AppModel.swift", "summary": "Shared app state: prompt, pins, generationDict, extras budget, pinPlanNote. Shap-E query size defaults and resets to 16384 on Mac Debug, 4096 on Mac Release and 1024 elsewhere." },
-    { "id": "ContentViewModel", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel.swift", "summary": "generateAtPins, generateMesh, generateMeshSet, retryPin, Shap-E and TripoSR jobs with off-main image decoding." },
+    { "id": "ContentViewModel", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel.swift", "summary": "generateAtPins, generateMesh, generateMeshSet, retryPin, Shap-E and TripoSR jobs with off-main image decoding and private error details." },
     { "id": "ContentViewModelPlanning", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Planning.swift", "summary": "Extension: tag/extras planning with hard timeouts degrading to code cast." },
     { "id": "ContentViewModelProgress", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Progress.swift", "summary": "Extension: monotonic phase-weighted progress mapping." },
     { "id": "ContentViewModelPins", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Pins.swift", "summary": "Extension: generateAtPins and retryPin flows." },
@@ -78,7 +78,7 @@
     { "id": "CompiledPrompt", "type": "entity", "path": "Mesquette/Director/CompiledPrompt.swift", "summary": "Compile output; normalized() caps 6 and drops ground-like parts." },
     { "id": "GenerationSessionStore", "type": "runtime", "path": "Mesquette/GenerationSessionStore.swift", "summary": "Actor over MLX3DSession: Shap-E load epoch/retry, observable download progress, Mesh->MeshResult conversion. macOS limits the MLX buffer cache to 256 MiB. On iOS switching backends evicts the previous ready model." },
     { "id": "RuntimeAssetLocator", "type": "runtime", "path": "Mesquette/RuntimeAssetLocator.swift", "summary": "Resolution order bundled → Background Assets (team-ID gated; BA traps without one) → HF cache." },
-    { "id": "HFBundleDownloader", "type": "runtime", "path": "Mesquette/HFBundleDownloader.swift", "summary": "Pinned HF snapshots via parallel fetcher (shap-e-mlx d71f70a, triposr-mlx 17a0c52); HTTP-status + family-coverage gates, SHA-256 verify + stamp." },
+    { "id": "HFBundleDownloader", "type": "runtime", "path": "Mesquette/HFBundleDownloader.swift", "summary": "Pinned HF snapshots via cancellable parallel fetcher (shap-e-mlx d71f70a, triposr-mlx 17a0c52, flito-mlx dc4841f); HTTP-status + family-coverage gates, SHA-256 verify + stamp." },
     { "id": "MeshExporter", "type": "export", "path": "Mesquette/MeshExporter.swift", "summary": "OBJ+MTL ZIP, 64-byte-aligned USDA root and USDC mesh with optional PNG base color inside USDZ, validatedFaceIndices." },
     { "id": "TriangleColorAtlas", "type": "export", "path": "Mesquette/ShapEMeshAdapter.swift", "summary": "Per-face UVs and RGB texture shared by visionOS and colored USDZ export." },
     { "id": "ShapEMeshAdapter", "type": "viewport", "path": "Mesquette/ShapEMeshAdapter.swift", "summary": "visionOS MeshResult to RealityKit; shares face validation." },
@@ -92,7 +92,8 @@
     { "id": "AssetDownloader", "type": "extension", "path": "AssetDownloader/BackgroundDownloadHandler.swift", "summary": "Background Assets StoreDownloaderExtension." }
   ],
   "edges": [
-    { "from": "FLiToStudio", "to": "HFBundleDownloader", "rel": "verifies-in-place" },
+    { "from": "FLiToStudio", "to": "HFBundleDownloader", "rel": "resolves-pinned-snapshot" },
+    { "from": "SplatPreview", "to": "ViewportStats", "rel": "reads-physical-footprint" },
     { "from": "SplatPreview", "to": "GaussianObject", "rel": "composes" },
     { "from": "StudioMCPTools", "to": "FLiToStudio", "rel": "submits-permitted-image-jobs-and-arranges-objects" },
     { "from": "StudioMCPTools", "to": "GaussianViewport", "rel": "orbits-resets-and-captures-with-permission" },
@@ -166,11 +167,13 @@
     { "from": "ShapEMeshAdapter", "to": "TriangleColorAtlas", "rel": "bakes", "note": "visionOS unlit texture" },
     { "from": "MeshExporter", "to": "GenerationRecord", "rel": "reads", "note": "latestMesh" },
     { "from": "StudioCamera", "to": "Mac3DPreview", "rel": "drives" },
+    { "from": "GaussianViewport", "to": "ViewportStats", "rel": "records-presented-frames" },
+    { "from": "MacContentView", "to": "ViewportStats", "rel": "shows-active-renderer-hud" },
     { "from": "Mac3DPreview", "to": "ViewportStats", "rel": "drives", "note": "opt-in render probe and visible mesh/triangle counts" },
     { "from": "ViewportStatsTests", "to": "ViewportStats", "rel": "tests" }
   ],
   "flows": [
-    { "id": "mac-flito", "primary": false, "steps": ["Select FLiTo to switch the main viewport to Metal, choose a photo and verify flito-1step-mlx from Mac Debug app resources", "Wait only for active Shap-E GPU loading, evict ready models and clear the MLX cache before BF16 generation. Evict FLiTo and clear the cache after success, failure or cancellation", "Append objects by UUID, arrange them and inspect four permitted Metal views, then export world-space PLY"] },
+    { "id": "mac-flito", "primary": false, "steps": ["Select FLiTo to switch the main viewport to Metal, resolve the pinned signalNotNoise/flito-mlx snapshot for Mac Debug inspector or MCP generation and reuse the verified cache offline", "Wait only for active Shap-E GPU loading, evict ready models and clear the MLX cache before BF16 generation. Evict FLiTo and clear the cache after success, failure or cancellation", "Append objects by UUID, arrange them and inspect four permitted Metal views, then export world-space PLY"] },
     { "id": "mac-mcp", "primary": false, "steps": ["Enable MCP in the Mac studio", "Authenticate local POST", "Validate tool and live scene", "For createScene await local approval and any USDZ save before retiring the viewport and clearing history and pins", "Read bounds, edit unpinned nodes with undo, control camera or separately authorize capture, Shap-E text jobs, Shap-E or TripoSR image jobs or local snapshot exports"] },
     {
       "id": "image-generation",
@@ -225,7 +228,7 @@
   "verify": {
     "macMCP": "xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests",
     "macBuild": "DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild -scheme Mesquette -destination 'platform=macOS,arch=arm64' build",
-    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (132 tests including FLiToStudioTests, StudioMCPTests, ViewportStatsTests, ModelSelectionTests and MeshExporterTests.testUSDZExport); visionOS build-for-testing compiles.",
+    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (135 tests including FLiToStudioTests, StudioMCPTests, ViewportStatsTests, ModelSelectionTests and MeshExporterTests.testUSDZExport); visionOS build-for-testing compiles.",
     "doNot": "Do not score Shap-E mesh quality in CI."
   }
 }

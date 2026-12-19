@@ -255,7 +255,7 @@ class ContentViewModel {
                                 Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Foreground cutout returned nil; TripoSR will use the unprepared image")
                             }
                         } catch {
-                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Foreground cutout failed, using unprepared image: \(error.localizedDescription, privacy: .public)")
+                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "image").error("Foreground cutout failed, using unprepared image: \(error.localizedDescription, privacy: .private)")
                             preparedImage = nil
                         }
                         let imageForTripo = preparedImage ?? cgImage
@@ -342,7 +342,7 @@ class ContentViewModel {
                 )
             } catch {
                 Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.visionarydevops.Mesquette", category: "generate")
-                    .error("Failed to generate: \(error.localizedDescription, privacy: .public)")
+                    .error("Failed to generate: \(error.localizedDescription, privacy: .private)")
                 appModel.isGenerating = false
                 appModel.progress = 0.0
                 appModel.progressPhaseLabel = ""

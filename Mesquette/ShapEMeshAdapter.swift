@@ -125,7 +125,7 @@ public struct ShapEMeshAdapter {
                 )
                 logger.debug("Per-triangle colour texture \(baked.texWidth)x\(baked.texHeight) for \(baked.triangleCount) tris (\(baked.positions.count) expanded verts)")
             } catch {
-                logger.error("TextureResource creation failed: \(error.localizedDescription, privacy: .public). Falling back to uniform material.")
+                logger.error("TextureResource creation failed: \(error.localizedDescription, privacy: .private). Falling back to uniform material.")
                 let mesh = try buildMeshDescriptor(
                     positions: geometry.positions,
                     indices: geometry.indices,

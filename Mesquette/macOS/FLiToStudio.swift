@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import Metal
 import MLX3DRuntime
 import FLiToRuntime
 import UniformTypeIdentifiers
@@ -15,15 +16,52 @@ nonisolated struct SplatPreview: Sendable {
     var objects: [Object]
     var count: Int { objects.reduce(0) { $0 + $1.source.count } }
 
+    // Estimate incremental peak usage before reserving any arrays. The current
+    // footprint already includes the source snapshots and previous preview.
+    static func checkCapacity(count: Int, degree: Int, copying: Bool, exporting: Bool,
+                              available: UInt64, maxBuffer: Int) throws {
+        let failure = GaussianRenderer.Failure("Scene too large for available memory. Remove an object and retry.")
+        guard (0...3).contains(degree), count > 0 else { throw failure }
+        let coefficients = (degree + 1) * (degree + 1)
+        guard count <= Int(UInt32.max) / coefficients else { throw failure }
+        // xyz, scale, quaternion, opacity, and RGB spherical harmonics.
+        let attributes = (11 + 3 * coefficients) * 4
+        let joined = copying ? attributes : 0
+        let bytesPerPoint: Int
+        if exporting {
+            // GaussianExport holds floats, little-endian words and output Data
+            // simultaneously. PLY adds three normal components per vertex.
+            bytesPerPoint = joined + 3 * (attributes + 12)
+        } else {
+            // Largest buffer is either projected ellipses or SH coefficients.
+            guard count <= maxBuffer / max(48, 12 * coefficients) else { throw failure }
+            bytesPerPoint = joined + attributes + 48 + 4 // projected data and sort indices
+        }
+        let overhead: UInt64 = 1 << 20 // histogram, indirect arguments, header and alignment
+        guard available >= overhead, UInt64(count) <= (available - overhead) / UInt64(bytesPerPoint)
+        else { throw failure }
+    }
+
     // Use the same world-space snapshot for rendering and PLY. Never accumulate edits
     // on already transformed centers. Uniform scale leaves orientation and SH unchanged.
-    @concurrent func combined() async throws -> FLiToGaussianArrays {
+    @concurrent func combined(exporting: Bool = false) async throws -> FLiToGaussianArrays {
         guard let first = objects.first else { throw GaussianRenderer.Failure("Empty scene") }
-        if objects.count == 1, first.position == .zero, first.scale == 1 { return first.source }
+        try Task.checkCancellation()
+        let reuse = objects.count == 1 && first.position == .zero && first.scale == 1
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let footprint = ProcessMemoryReader.currentFootprintBytes() else {
+            throw GaussianRenderer.Failure("Unable to check scene memory capacity.")
+        }
+        // Keep at least a quarter of physical RAM outside the app budget.
+        // Metal allocations overlap the process footprint on unified memory.
+        let ram = ProcessInfo.processInfo.physicalMemory
+        let limit = min(ram - ram / 4, device.recommendedMaxWorkingSetSize)
+        let used = max(footprint, UInt64(device.currentAllocatedSize))
         let n = count
-        // Bound peak CPU + GPU scratch allocation before joining large scenes.
-        guard n <= 4_000_000 else { throw GaussianRenderer.Failure("Scene exceeds four million splats") }
         let degree = first.source.shDegree
+        try Self.checkCapacity(count: n, degree: degree, copying: !reuse, exporting: exporting,
+                               available: limit - min(limit, used), maxBuffer: device.maxBufferLength)
+        if reuse { return first.source }
         var xyz = [Float](), scales = [Float](), rotations = [Float](), alpha = [Float](), colors = [Float]()
         xyz.reserveCapacity(n * 3)
         scales.reserveCapacity(n * 3)
@@ -57,7 +95,7 @@ nonisolated struct SplatPreview: Sendable {
 
     @concurrent func save(to url: URL) async throws {
         try Task.checkCancellation()
-        let arrays = try await combined()
+        let arrays = try await combined(exporting: true)
         let data = try GaussianExport.encodePLYData(arrays)
         try Task.checkCancellation()
         try data.write(to: url, options: .atomic)
@@ -68,7 +106,7 @@ nonisolated struct SplatPreview: Sendable {
 @MainActor @Observable
 final class FLiToStudio {
     private(set) var isSelected = false
-    private var verified = false
+    static var isAvailable: Bool { HFBundleDownloader.flitoRevision != nil }
 
     func select(_ backend: MLX3DBackend, appModel: AppModel) {
         guard !busy, !appModel.isDirectorBusy, !appModel.isProcessingImage else { return }
@@ -76,15 +114,16 @@ final class FLiToStudio {
         if !isSelected { appModel.generationModel = backend }
     }
 
-    static let bundledModel = Bundle.main.url(forResource: "config", withExtension: "json",
-                                              subdirectory: "flito-1step-mlx")?.deletingLastPathComponent()
     var photo: NSImage?
     var cutout = false
+    var skybox = false
+    var waterLevel: Float = 0.12
     var result: SplatPreview?
     @ObservationIgnored weak var canvas: GaussianViewport.Canvas?
     var renderer: GaussianRenderer?
     var job: Task<Void, Never>?
     var saving = false
+    @ObservationIgnored private var resolvingWeightsFor: UUID?
     var phase = ""
     var failure: String?
 
@@ -117,15 +156,15 @@ final class FLiToStudio {
     }
 
     func generate(appModel: AppModel) {
-        guard isSelected, !busy, let local = Self.bundledModel, !appModel.isDirectorBusy else { return }
+        guard isSelected, !busy, Self.isAvailable, !appModel.isDirectorBusy else { return }
         guard let image = photo?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             failure = "Couldn’t read this image."
             return
         }
-        start(appModel: appModel, local: local, id: UUID(), image: image)
+        start(appModel: appModel, id: UUID(), image: image)
     }
 
-    func start(appModel: AppModel, local: URL, id: UUID, image: CGImage? = nil,
+    func start(appModel: AppModel, id: UUID, image: CGImage? = nil,
                encoded: String? = nil, completion: ((String) -> Void)? = nil) {
         failure = nil
         appModel.isGeneratingSplats = true
@@ -134,6 +173,7 @@ final class FLiToStudio {
             var status = "failed"
             defer {
                 appModel.isGeneratingSplats = false
+                resolvingWeightsFor = nil
                 job = nil
                 completion?(status)
             }
@@ -145,12 +185,16 @@ final class FLiToStudio {
                 } else if let image {
                     input = image
                 } else { throw GaussianRenderer.Failure("Missing input image") }
-                if !verified {
-                    phase = "Verifying weights…"
-                    try await HFBundleDownloader.verifyBundledFLiTo(at: local)
-                    verified = true
+                resolvingWeightsFor = id
+                phase = "Checking FLiTo weights…"
+                let local = try await HFBundleDownloader.resolveFLiTo { [weak self] fraction in
+                    Task { @MainActor in
+                        guard let self, self.resolvingWeightsFor == id, self.job?.isCancelled == false else { return }
+                        self.phase = "Downloading FLiTo… " + fraction.formatted(.percent.precision(.fractionLength(0)))
+                    }
                 }
                 try Task.checkCancellation()
+                resolvingWeightsFor = nil
                 phase = "Loading model…"
                 let splats = try await GenerationSessionStore.shared.gaussianSplats(
                     image: input, bundle: local, cutout: cutout
@@ -216,7 +260,7 @@ struct FLiToControls: View {
                 Divider()
                 Text("Research use only").font(.headline)
                 Link("Apple model license", destination: URL(string: "https://huggingface.co/apple/FLiTo/blob/main/LICENSE")!)
-                Text(FLiToStudio.bundledModel == nil ? "FLiTo weights are missing from this build." : "Model included in app")
+                Text("First use downloads about 5 GB from Hugging Face. Images stay on this Mac.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .disabled(state.busy)
@@ -229,9 +273,13 @@ struct FLiToControls: View {
             } else {
                 Button(state.result == nil ? "Generate splats" : "Add to scene") { state.generate(appModel: appModel) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(state.photo == nil || FLiToStudio.bundledModel == nil || state.busy || appModel.isDirectorBusy)
+                    .disabled(state.photo == nil || !FLiToStudio.isAvailable || state.busy || appModel.isDirectorBusy)
                 if let result = state.result {
                     Text("\(result.objects.count) objects · \(result.count.formatted()) splats · Drag to orbit").font(.callout)
+                    Toggle("Dusk skybox", isOn: $state.skybox)
+                    if state.skybox {
+                        Slider(value: $state.waterLevel, in: 0...0.35) { Text("Water level") }
+                    }
                     Button(state.saving ? "Saving…" : "Export PLY…") { state.export() }.disabled(state.busy)
                     Button("Clear scene") { state.clearPreview() }.disabled(state.busy)
                 }

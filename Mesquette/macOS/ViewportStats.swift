@@ -86,7 +86,7 @@ nonisolated struct FrameRateTracker: Sendable {
     }
 }
 
-/// SceneKit render delegate recording actual rendered frame times off the main actor.
+/// Each viewport tracks its own SceneKit render events or Metal presentations.
 // Thread-safe: all mutable state is guarded by OSAllocatedUnfairLock.
 nonisolated final class ViewportRenderProbe: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
     private let tracker = OSAllocatedUnfairLock(initialState: FrameRateTracker())
@@ -96,7 +96,12 @@ nonisolated final class ViewportRenderProbe: NSObject, SCNSceneRendererDelegate,
     }
 
     nonisolated func renderer(_ renderer: any SCNSceneRenderer, willRenderScene scene: SCNScene, atTime time: TimeInterval) {
-        tracker.withLock { $0.recordFrame(at: CACurrentMediaTime()) }
+        recordFrame(at: CACurrentMediaTime())
+    }
+
+    nonisolated func recordFrame(at time: CFTimeInterval) {
+        guard time > 0, time.isFinite else { return }
+        tracker.withLock { $0.recordFrame(at: time) }
     }
 
     nonisolated func sampleFPS(at now: CFTimeInterval = CACurrentMediaTime()) -> Double? {
@@ -190,7 +195,10 @@ final class ViewportStatsModel {
 
 /// Translucent SwiftUI overlay pill showing live FPS, process RAM, and scene complexity.
 struct ViewportStatsHUD: View {
-    let snapshot: ViewportStatsSnapshot
+    // Observe polling changes here so the window and renderers do not depend on them.
+    let model: ViewportStatsModel
+    private var snapshot: ViewportStatsSnapshot { model.snapshot }
+    var splatCount: Int?
 
     private var fpsIndicatorColor: Color {
         guard let fps = snapshot.fps else { return Color.secondary.opacity(0.45) }
@@ -226,7 +234,10 @@ struct ViewportStatsHUD: View {
 
             divider
 
-            HStack(spacing: 5) {
+            if let splatCount {
+                Label("\(ViewportStatsSnapshot.formattedTriangles(splatCount)) splats",
+                      systemImage: "circle.hexagongrid.fill")
+            } else {
                 Image(systemName: "cube")
                     .font(.caption2)
                     .foregroundStyle(.secondary)

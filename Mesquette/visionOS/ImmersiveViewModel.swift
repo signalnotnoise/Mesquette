@@ -183,7 +183,7 @@ class ImmersiveViewModel {
                         )
                     }
                 } catch {
-                    Self.logger.error("Failed to sync mesh for record \(record.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    Self.logger.error("Failed to sync mesh for record \(record.id, privacy: .public): \(error.localizedDescription, privacy: .private)")
                 }
             }
             // If another caller requested sync while we were working, re-read
@@ -277,7 +277,7 @@ class ImmersiveViewModel {
             entity.playAnimation(sequence)
             
         } catch {
-            Self.logger.error("Failed to generate jump animation: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("Failed to generate jump animation: \(error.localizedDescription, privacy: .private)")
             // Fallback
             entity.transform = endTransform
         }
