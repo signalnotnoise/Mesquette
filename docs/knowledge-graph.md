@@ -150,7 +150,13 @@ flowchart LR
 
 Each viewport hosts the same HUD in its upper-left corner. Only the HUD observes the active stats snapshot. The Metal HUD samples presented FPS, app memory footprint and total splats every half second. Screenshot renders do not contribute to FPS. After Metal completes, pixel readback and PNG encoding run off the main actor. A cancelled request or changed viewport cannot return a stale capture.
 
-The optional Dusk skybox uses world directions and a locally adjustable, feathered harbor waterline in the Mac Metal viewport and screenshots. Metal draws distance haze and a half-resolution mirrored view of the splats. While the display camera and water level are unchanged it reuses both layers and animates only the harbor composite. Reduce Motion and active generation suspend wave animation. Toggle it locally or with the optional `skybox` boolean on `orbitGaussianCamera`. It adds no geometry to scene bounds or PLY exports.
+The Mac FLiTo inspector and [setGaussianEnvironment](MCP.md#environment-presets) share four viewport presets. Space draws stars, a nebula and an optional planet with directional and ambient lighting. Studio and Void provide neutral gradient and black backgrounds. All three skip surface passes and pause the Earth clock. Switching presets preserves the camera, splats and Earth surface. Screenshots include the preset. PLY excludes it.
+
+MCP rejects environment and orbit changes during Gaussian capture. Downward rays draw Earth surfaces only when the camera is above the plane.
+
+Earth defaults to dry ground and 18:00. The inspector and `setGaussianEnvironment` select ground, sand, grass, water or sky alone, lighting strength, water level and time. `orbitGaussianCamera` retains sky and time controls. Four-view inspection samples one hour for all views. Reduce Motion and generation suspend animation. Hiding the viewport freezes the hour.
+
+Metal estimates normals from the shortest rotated splat axis and reduces directional shading for ambiguous shapes. The half-resolution pass projects shadows onto dry surfaces or mirrors splats for water. Only water feathers low splats. Sky alone skips the second pass. Interactive lighting refreshes at five-minute simulated intervals during the two-minute cycle, reusing the cached layers between changes. These effects leave source arrays, scene bounds and PLY exports unchanged.
 
 The preview camera starts on +X and orbits around FLiTo’s vertical Z axis. Each object keeps its original splats. The preview and combined PLY apply the same Z-up translations and uniform scales. Before merging, estimate the incremental preview or PLY peak against the remaining device budget. Rejection preserves the previous preview.
 
@@ -166,6 +172,8 @@ flowchart LR
   FLiToRuntime -->|CPU snapshot| SplatPreview
   SplatPreview -->|current footprint for allocation budget| ViewportStats
   SplatPreview --> GaussianObject[Object snapshots and transforms]
+  FLiToStudio --> GaussianEnvironment --> GaussianRenderer
+  StudioMCPTools --> GaussianEnvironment
   GaussianObject --> GaussianRenderer
   GaussianRenderer --> GaussianShaders[Gaussian.metal]
   GaussianShaders --> GaussianViewport
@@ -311,7 +319,7 @@ flowchart LR
   StudioMCPControl --> StudioMCPServer
   Client -->|Local authenticated POST| StudioMCPServer
   StudioMCPServer --> StudioMCPTools
-  StudioMCPTools -->|Permitted sequential images and scene edits| FLiToStudio
+  StudioMCPTools -->|Environment, permitted sequential images and scene edits| FLiToStudio
   StudioMCPTools -->|Orbit, reset, permitted single and four-view PNG| GaussianViewport
   StudioMCPTools -->|Permitted PLY| SplatPreview
   StudioMCPTools -->|Camera and undoable edits| Mac3DPreviewCoordinator
@@ -326,7 +334,7 @@ MacContentView owns the listener. Mac3DPreviewView supplies its live coordinator
 
 ## 11. Tests and how to verify
 
-Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for loopback, inactive listener isolation, job routing after viewport switches, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
+Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for tool names and environment arguments in the bundled MCP guide against tools/list, loopback, inactive listener isolation, job routing after viewport switches, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
 
 Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'`. visionOS build-for-testing also compiles. **Verified compile path:**
 
@@ -337,7 +345,7 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 
 | Test file | Covers |
 |---|---|
-| `FLiToStudioTests` | Pinned Hub revision, absent app weights, offline reuse, unpinned and untrusted bundles, GPU wait cancellation, scene memory budgets, MCP scene edits, four-view inspection, screenshot permissions, orientation, colors and cancellation, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real cache limit, cleanup and preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
+| `FLiToStudioTests` | Pinned Hub revision, absent app weights, offline reuse, unpinned and untrusted bundles, GPU wait cancellation, scene memory budgets, clock rollover, full Space orbit, planet visibility, Studio and Void pixels, dry surfaces, shadows, light direction, environment RPC, day and night water, MCP scene edits, four-view inspection, screenshot permissions, orientation, colors and cancellation, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real cache limit, cleanup and preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
 | `PinFillTests` | Bind/unbind, Yorkshire cast, 6 vs 21 leftover, identity, lantern height, amber bottle, pinIndex extras, extras slider max 15 |
 | `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model switching, original photo selection, parameter snapshots, runtime options and independent resets |
 | `UpdateRecordsTests` | Partial batch alignment and unpinned viewport edits across camera lock changes |
@@ -395,7 +403,7 @@ iOS/PhotoImportControls.swift (PhotoImportControls, SinglePhotoPicker)
 GenerationRecord.swift (TripoSettings)
 macOS/MacContentView.swift
 macOS/MacChatPanelView.swift
-macOS/FLiToStudio.swift (FLiToStudio, FLiToControls, SplatPreview, SplatPreview.Object)
+macOS/FLiToStudio.swift (FLiToStudio, GaussianEnvironment, GaussianEnvironment.World, FLiToStudio.Surface, FLiToControls, SplatPreview, SplatPreview.Object)
 macOS/GaussianRenderer.swift (GaussianRenderer, GaussianViewport, Canvas)
 macOS/Gaussian.metal (GaussianShaders)
 ../MesquetteTests/FLiToStudioTests.swift

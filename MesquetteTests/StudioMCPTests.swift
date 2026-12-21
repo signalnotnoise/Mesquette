@@ -48,7 +48,19 @@ final class StudioMCPTests: XCTestCase {
         XCTAssertEqual(result["protocolVersion"] as? String, "2025-06-18")
         _ = try await send("notifications/initialized", status: 202, notification: true)
         let list = try await send("tools/list", status: 200)
-        XCTAssertEqual((list["tools"] as? [JSON])?.count, 23)
+        let tools = try XCTUnwrap(list["tools"] as? [JSON])
+        let guide = try XCTUnwrap(Bundle(for: StudioMCPTests.self).url(forResource: "MCP", withExtension: "md"))
+        let rows = try String(contentsOf: guide, encoding: .utf8).components(separatedBy: .newlines)
+        for tool in tools {
+            let name = try XCTUnwrap(tool["name"] as? String)
+            XCTAssertTrue(rows.contains { $0.hasPrefix("| `\(name)` |") }, "Missing tool in docs/MCP.md: \(name)")
+        }
+        let environment = try XCTUnwrap(tools.first { $0["name"] as? String == "setGaussianEnvironment" })
+        let schema = try XCTUnwrap(environment["inputSchema"] as? JSON)
+        let fields = try XCTUnwrap(schema["properties"] as? JSON)
+        let settings = rows.drop { $0 != "### Environment presets" }.prefix { !$0.hasPrefix("**Example") }
+        let names = settings.filter { $0.hasPrefix("| `") }.compactMap { $0.split(separator: "`").dropFirst().first }
+        XCTAssertEqual(Set(names.map(String.init)), Set(fields.keys))
         let scene = SCNScene()
         let view = SCNView(frame: NSRect(x: 0, y: 0, width: 128, height: 128))
         view.scene = scene

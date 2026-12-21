@@ -8,7 +8,7 @@ extension StudioMCPServer {
     typealias JSON = [String: Any]
 
     enum Tool: String, CaseIterable {
-        case orbitGaussianCamera, exportGaussianPLY, inspectGaussianScene
+        case setGaussianEnvironment, orbitGaussianCamera, exportGaussianPLY, inspectGaussianScene
         case createScene, getScene, getSceneSize, moveCamera, frameScene, placeEntity
         case generateEntity, generateBatch, generateFromImage, getGenerationStatus, cancelGeneration
         case exportEntity, exportScene, getExportStatus
@@ -24,9 +24,26 @@ extension StudioMCPServer {
             switch self {
             case .inspectGaussianScene:
                 description = "Inspect the whole FLiTo scene from front, right, rear and elevated angles. Returns four labeled PNGs without moving the camera. Requires screenshot permission."
+            case .setGaussianEnvironment:
+                description = "FLiTo only. Set the environment without moving the camera, even before generation. Enables the sky unless skybox is false. Choose environment space with surface none for orbital scenes. Customize starDensity, nebulaColor (#RRGGBB), planet, planetRadius, sunIntensity and ambientLight. Studio and void are floorless. On Earth use ground (default), grass or sand for land, sky for no floor, water for reflections. timeOfDay uses decimal hours and pauses playback unless dayCycle is true. lightStrength controls directional lighting and shadows. waterLevel only affects water. Omitted surface and lighting settings persist."
+                properties = ["environment": ["type": "string", "enum": GaussianEnvironment.World.allCases.map(\.rawValue)],
+                              "surface": ["type": "string", "enum": FLiToStudio.Surface.allCases.map(\.name) + ["none"]],
+                              "starDensity": ["type": "number", "minimum": 0, "maximum": 1],
+                              "nebulaColor": ["type": "string", "pattern": "^#[a-fA-F0-9]{6}$"],
+                              "planet": ["type": "boolean"],
+                              "planetRadius": ["type": "number", "minimum": 0.05, "maximum": 0.6],
+                              "sunIntensity": ["type": "number", "minimum": 0, "maximum": 2],
+                              "ambientLight": ["type": "number", "minimum": 0, "maximum": 1],
+                              "skybox": ["type": "boolean"],
+                              "lightStrength": ["type": "number", "minimum": 0, "maximum": 1],
+                              "waterLevel": ["type": "number", "minimum": 0, "maximum": 0.35],
+                              "timeOfDay": ["type": "number", "minimum": 0, "exclusiveMaximum": 24],
+                              "dayCycle": ["type": "boolean"]]
             case .orbitGaussianCamera:
-                description = "FLiTo only. Set absolute camera yaw and pitch in degrees and zoom multiplier. Optional skybox enables or disables the dusk environment. Z is up."
+                description = "FLiTo only. Set absolute camera yaw and pitch in degrees and zoom multiplier. Optional skybox toggles the environment. Use setGaussianEnvironment to choose a surface. timeOfDay sets a decimal hour and pauses cycling unless dayCycle is true. Z is up."
                 properties = ["skybox": ["type": "boolean"],
+                              "timeOfDay": ["type": "number", "minimum": 0, "exclusiveMaximum": 24],
+                              "dayCycle": ["type": "boolean"],
                               "yaw": ["type": "number", "minimum": -360, "maximum": 360],
                               "pitch": ["type": "number", "minimum": -88.8, "maximum": 88.8],
                               "zoom": ["type": "number", "minimum": 0.3, "maximum": 6]]
@@ -78,6 +95,7 @@ extension StudioMCPServer {
         }
 
         var requiredKeys: Set<String> {
+            if self == .setGaussianEnvironment { return [] }
             if self == .orbitGaussianCamera { return ["yaw", "pitch", "zoom"] }
             return self == .generateFromImage ? ["model", "imageBase64"] : Set(specification.properties.keys)
         }
@@ -165,9 +183,10 @@ extension StudioMCPServer {
         var content: [JSON] = []
         let angles: [(String, Float, Float)] = [("Front", 0, 0), ("Right", 90, 0),
                                                ("Rear", 180, 0), ("Elevated", 45, 40)]
+        let hour = studio.currentHour()
         for (name, yaw, pitch) in angles {
             try Task.checkCancellation()
-            let png = try await canvas.screenshot(angle: (yaw, pitch))
+            let png = try await canvas.screenshot(angle: (yaw, pitch), hour: hour)
             guard allowScreenshots, studio.isSelected, studio.renderer === renderer,
                   studio.canvas === canvas, canvas.renderer === renderer else {
                 throw Failure("Viewport or permission changed")
@@ -230,6 +249,85 @@ extension StudioMCPServer {
             if tool == .removeEntity { return try text(["removed": object.id.uuidString]) }
             return try text(["id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale])
         }
+        func environment() -> JSON {
+            let env = studio.environment
+            return ["environment": env.world.rawValue, "surface": env.world == .earth ? studio.surface.name : "none",
+             "starDensity": env.starDensity, "planet": env.planet, "planetRadius": env.planetRadius,
+             "sunIntensity": env.sunIntensity, "ambientLight": env.ambientLight, "nebulaColor": env.hexColor,
+             "skybox": studio.skybox, "lightStrength": studio.lightStrength,
+             "waterLevel": studio.waterLevel, "timeOfDay": studio.currentHour(), "dayCycle": studio.dayCycle]
+        }
+
+        func applyEnvironment() throws {
+            guard !capturingSplats else { throw Failure("Wait for Gaussian capture to finish") }
+            func setting(_ key: String, range: ClosedRange<Float>) throws -> Float? {
+                guard let value = args[key] else { return nil }
+                guard let value = number(value), range.contains(value) else { throw Failure("Invalid \(key)") }
+                return value
+            }
+            let strength = try setting("lightStrength", range: 0...1)
+            let level = try setting("waterLevel", range: 0...0.35)
+            // Validate the entire patch before mutating the live scene.
+            var env = studio.environment
+            if let raw = args["environment"] {
+                guard let name = raw as? String, let world = GaussianEnvironment.World(rawValue: name)
+                else { throw Failure("Unknown environment") }
+                env.world = world
+            }
+            var surface = studio.surface
+            if let raw = args["surface"] {
+                guard let name = raw as? String else { throw Failure("Expected a surface name") }
+                if name == "none" {
+                    if env.world == .earth { surface = .sky }
+                } else {
+                    guard let choice = FLiToStudio.Surface.allCases.first(where: { $0.name == name }),
+                          args["environment"] == nil || env.world == .earth
+                    else { throw Failure("Choose an Earth surface or use none for a floorless environment") }
+                    env.world = .earth
+                    surface = choice
+                }
+            }
+            if let color = args["nebulaColor"] {
+                guard let hex = color as? String, hex.utf8.count == 7, hex.first == "#",
+                      hex.dropFirst().allSatisfy(\.isHexDigit), let rgb = UInt32(hex.dropFirst(), radix: 16)
+                else { throw Failure("Expected #RRGGBB") }
+                env.nebulaColor = SIMD3(Float(rgb >> 16), Float((rgb >> 8) & 255), Float(rgb & 255)) / 255
+            }
+            if let v = try setting("starDensity", range: 0...1) { env.starDensity = v }
+            if let v = try setting("planetRadius", range: 0.05...0.6) { env.planetRadius = v }
+            if let v = try setting("sunIntensity", range: 0...2) { env.sunIntensity = v }
+            if let v = try setting("ambientLight", range: 0...1) { env.ambientLight = v }
+            func flag(_ key: String) throws -> Bool? {
+                guard let value = args[key] else { return nil }
+                guard let value = value as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else {
+                    throw Failure("Expected a boolean \(key) setting")
+                }
+                return value.boolValue
+            }
+            if let planet = try flag("planet") { env.planet = planet }
+            let skybox = try flag("skybox")
+            let cycle = try flag("dayCycle")
+            if let value = args["timeOfDay"] {
+                guard let hour = number(value), (0..<24).contains(hour) else {
+                    throw Failure("Expected a time of day from 0 up to but excluding 24")
+                }
+                studio.setHour(hour)
+            }
+            if let strength { studio.lightStrength = strength }
+            if let level { studio.waterLevel = level }
+            studio.environment = env
+            studio.surface = surface
+            studio.skybox = skybox ?? (tool == .setGaussianEnvironment || studio.skybox)
+            if let cycle { studio.dayCycle = cycle }
+            if let canvas = studio.canvas {
+                canvas.applyEnvironment(studio)
+                studio.updateCycle(playing: canvas.animateWater)
+            }
+        }
+        if tool == .setGaussianEnvironment {
+            try applyEnvironment()
+            return try text(environment())
+        }
         if tool == .getScene {
             var state: JSON = ["viewport": "flito", "up": "Z", "busy": studio.busy,
                                "ready": studio.renderer != nil, "splatCount": studio.result?.count ?? 0]
@@ -237,7 +335,7 @@ extension StudioMCPServer {
                 ["id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale,
                  "splatCount": object.source.count]
             } ?? []
-            state["skybox"] = studio.skybox
+            state.merge(environment()) { _, value in value }
             state["camera"] = studio.canvas?.camera
             return try text(state)
         }
@@ -274,13 +372,7 @@ extension StudioMCPServer {
                   let zoom = number(args["zoom"]), (0.3...6).contains(zoom) else {
                 throw Failure("Invalid yaw, pitch or zoom")
             }
-            if let value = args["skybox"] {
-                guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
-                    throw Failure("Expected a boolean skybox setting")
-                }
-                studio.skybox = flag.boolValue
-                canvas.skybox = studio.skybox
-            }
+            try applyEnvironment()
             canvas.orbit(yaw: yaw, pitch: pitch, zoom: zoom)
             return try text(["camera": canvas.camera])
         case .frameScene:
@@ -320,7 +412,7 @@ extension StudioMCPServer {
         if let studio = splats, studio.isSelected {
             return try await gaussianTool(tool, args, studio)
         }
-        guard tool != .orbitGaussianCamera, tool != .exportGaussianPLY else { throw Failure("Select FLiTo first") }
+        guard tool != .setGaussianEnvironment, tool != .orbitGaussianCamera, tool != .exportGaussianPLY else { throw Failure("Select FLiTo first") }
         guard let c = coordinator, let view = c.scnView, let root = view.scene?.rootNode,
               let owner = c.pending else { throw Failure("Studio unavailable") }
         if requestingScene && ![Tool.getScene, .getSceneSize, .getExportStatus, .getGenerationStatus].contains(tool) {

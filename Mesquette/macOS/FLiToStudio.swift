@@ -1,6 +1,7 @@
 #if os(macOS)
 import SwiftUI
 import Metal
+import simd
 import MLX3DRuntime
 import FLiToRuntime
 import UniformTypeIdentifiers
@@ -103,6 +104,22 @@ nonisolated struct SplatPreview: Sendable {
 
 }
 
+nonisolated struct GaussianEnvironment: Equatable, Sendable {
+    enum World: String, CaseIterable, Sendable { case earth, space, studio, void }
+    var world: World = .earth
+    var starDensity: Float = 0.85
+    var nebulaColor = SIMD3<Float>(84, 43, 136) / 255
+    var planet = true
+    var planetRadius: Float = 0.26
+    var sunIntensity: Float = 1.4
+    var ambientLight: Float = 0.35
+
+    var hexColor: String {
+        let rgb = nebulaColor * 255
+        return String(format: "#%02X%02X%02X", Int(rgb.x.rounded()), Int(rgb.y.rounded()), Int(rgb.z.rounded()))
+    }
+}
+
 @MainActor @Observable
 final class FLiToStudio {
     private(set) var isSelected = false
@@ -116,7 +133,50 @@ final class FLiToStudio {
 
     var photo: NSImage?
     var cutout = false
+    // Raw values are the surface IDs shared with Gaussian.metal.
+    enum Surface: Int, CaseIterable {
+        case sky, water, ground, sand, grass
+        var name: String {
+            switch self {
+            case .sky: "sky"
+            case .water: "water"
+            case .ground: "ground"
+            case .sand: "sand"
+            case .grass: "grass"
+            }
+        }
+    }
+
+    var environment = GaussianEnvironment()
+    var surface: Surface = .ground
+    var lightStrength: Float = 0.75
     var skybox = false
+    var dayCycle = false
+    // Anchor the clock on transitions only. Rendering never publishes a SwiftUI update.
+    private(set) var skyHour: Float = 18
+    @ObservationIgnored private var cycleStart: TimeInterval?
+
+    func currentHour(at now: TimeInterval = CACurrentMediaTime()) -> Float {
+        guard let cycleStart else { return skyHour }
+        let elapsed = max(0, now - cycleStart)
+        let hour = Float((Double(skyHour) + elapsed / 5).truncatingRemainder(dividingBy: 24))
+        return hour < 24 ? hour : 0
+    }
+
+    func setHour(_ hour: Float) {
+        cycleStart = nil
+        skyHour = hour
+        dayCycle = false
+    }
+
+    func updateCycle(playing: Bool, at now: TimeInterval = CACurrentMediaTime()) {
+        if playing && dayCycle && skybox && environment.world == .earth {
+            if cycleStart == nil { cycleStart = now }
+        } else if cycleStart != nil {
+            skyHour = currentHour(at: now)
+            cycleStart = nil
+        }
+    }
     var waterLevel: Float = 0.12
     var result: SplatPreview?
     @ObservationIgnored weak var canvas: GaussianViewport.Canvas?
@@ -242,6 +302,50 @@ struct FLiToControls: View {
     let appModel: AppModel
     @Bindable var state: FLiToStudio
 
+    @ViewBuilder private var earthControls: some View {
+        Picker("Surface", selection: $state.surface) {
+            ForEach(FLiToStudio.Surface.allCases, id: \.self) { surface in
+                Text(surface == .sky ? "Sky only" : surface.name.capitalized).tag(surface)
+            }
+        }
+        Slider(value: $state.lightStrength, in: 0...1) { Text("Lighting") }
+        Toggle("Day cycle", isOn: $state.dayCycle)
+        if state.dayCycle {
+            Text("One day every two minutes. Reduce Motion pauses playback.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            let minutes = Int((state.skyHour * 60).rounded()) % 1440
+            Slider(value: Binding(get: { min(23.75, state.skyHour) }, set: { state.setHour($0) }),
+                   in: 0...23.75, step: 0.25) {
+                Text("Time of day")
+            } currentValueLabel: {
+                Text(String(format: "%02d:%02d", minutes / 60, minutes % 60)).monospacedDigit()
+            }
+        }
+        if state.surface == .water {
+            Slider(value: $state.waterLevel, in: 0...0.35) { Text("Water level") }
+        }
+    }
+
+    @ViewBuilder private var spaceControls: some View {
+        Slider(value: $state.environment.starDensity, in: 0...1) { Text("Stars") }
+        ColorPicker("Nebula", selection: Binding<Color>(get: {
+            let c = state.environment.nebulaColor
+            return Color(.sRGB, red: Double(c.x), green: Double(c.y), blue: Double(c.z))
+        }, set: { color in
+            guard let c = NSColor(color).usingColorSpace(.sRGB) else { return }
+            state.environment.nebulaColor = simd_clamp(
+                SIMD3(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent)),
+                .zero, SIMD3(repeating: 1))
+        }), supportsOpacity: false)
+        Toggle("Planet", isOn: $state.environment.planet)
+        if state.environment.planet {
+            Slider(value: $state.environment.planetRadius, in: 0.05...0.6) { Text("Radius") }
+        }
+        Slider(value: $state.environment.sunIntensity, in: 0...2) { Text("Sun") }
+        Slider(value: $state.environment.ambientLight, in: 0...1) { Text("Ambient") }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Group {
@@ -276,9 +380,18 @@ struct FLiToControls: View {
                     .disabled(state.photo == nil || !FLiToStudio.isAvailable || state.busy || appModel.isDirectorBusy)
                 if let result = state.result {
                     Text("\(result.objects.count) objects · \(result.count.formatted()) splats · Drag to orbit").font(.callout)
-                    Toggle("Dusk skybox", isOn: $state.skybox)
+                    Toggle("Environment", isOn: $state.skybox)
                     if state.skybox {
-                        Slider(value: $state.waterLevel, in: 0...0.35) { Text("Water level") }
+                        Picker("Preset", selection: $state.environment.world) {
+                            ForEach(GaussianEnvironment.World.allCases, id: \.self) { world in
+                                Text(world.rawValue.capitalized).tag(world)
+                            }
+                        }
+                        if state.environment.world == .earth {
+                            earthControls
+                        } else if state.environment.world == .space {
+                            spaceControls
+                        }
                     }
                     Button(state.saving ? "Saving…" : "Export PLY…") { state.export() }.disabled(state.busy)
                     Button("Clear scene") { state.clearPreview() }.disabled(state.busy)

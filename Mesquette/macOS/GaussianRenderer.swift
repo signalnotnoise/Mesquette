@@ -104,7 +104,9 @@ nonisolated final class GaussianRenderer {
 
     @MainActor func frame(texture: MTLTexture, yaw: Float = 0, pitch: Float = 0, zoom: Float = 1,
                skybox: Bool = false, waterLevel: Float = 0.12,
-               time: Float = 0, interactive: Bool = false,
+               surface requestedSurface: FLiToStudio.Surface = .ground, lightStrength: Float = 0.75,
+               settings: GaussianEnvironment = .init(),
+               time: Float = 0, hour: Float = 18, interactive: Bool = false,
                background: MTLClearColor = MTLClearColorMake(0, 0, 0, 1)) throws -> MTLCommandBuffer {
         let failure = Failure("Could not encode the Gaussian preview.")
         guard let cmd = queue.makeCommandBuffer() else { throw failure }
@@ -113,11 +115,21 @@ nonisolated final class GaussianRenderer {
         let back = SIMD3<Float>(cos(yaw)*cos(pitch), sin(yaw)*cos(pitch), sin(pitch))
         let width = Float(texture.width), height = Float(texture.height)
         // Limit the waterline to the bottom of even a very shallow scene.
-        let waterScale = skybox ? min(radius, maximum.z - minimum.z) : 0
+        let surface: FLiToStudio.Surface = settings.world == .earth ? requestedSurface : .sky
+        let waterScale = skybox && surface == .water ? min(radius, maximum.z - minimum.z) : 0
         let waterZ = minimum.z - center.z + waterScale * waterLevel
+        // Refresh splat shading and projected shadows every five simulated minutes
+        // during playback. Sky and waves remain continuous between updates.
+        let lightingHour = interactive && lightStrength > 0 ? (hour * 12).rounded() / 12 : hour
+        let angle = (lightingHour - 6) * .pi / 12
+        let sun = SIMD3<Float>(0.96, -0.28, 0) * cos(angle) + SIMD3<Float>(0.168, 0.576, 0.8) * sin(angle)
+        let space = skybox && settings.world == .space
+        let strength = skybox && settings.world == .earth ? lightStrength : 0
         var camera: [SIMD4<Float>] = [
             SIMD4(right, waterScale), SIMD4(simd_cross(back, right), waterZ), SIMD4(back, radius * 2.6 / zoom),
-            SIMD4(center, radius), SIMD4(width, height, min(width, height) * 1.1, coefficients)
+            SIMD4(center, radius), SIMD4(width, height, min(width, height) * 1.1, coefficients),
+            SIMD4(strength > 0 ? sun : .zero, strength), SIMD4(Float(surface.rawValue), 0, 0, 0),
+            space ? SIMD4(1, settings.sunIntensity, settings.ambientLight, 0) : .zero
         ]
         func drawSplats(into target: MTLTexture, clearColor: MTLClearColor) throws {
             guard let clear = cmd.makeBlitCommandEncoder() else { throw failure }
@@ -172,18 +184,25 @@ nonisolated final class GaussianRenderer {
             }
             let transparent = MTLClearColorMake(0, 0, 0, 0)
             city = try layer(1)
-            reflection = try layer(2)
             try drawSplats(into: city, clearColor: transparent)
-            // Mirror the camera basis and origin across the world water plane.
-            // This also evaluates view-dependent SH from the reflected eye.
-            let original = camera
-            camera[1].z.negate()
-            camera[2].z.negate()
-            camera[3].z += 2 * waterZ
-            camera[1].w = -waterZ
-            camera[4] = SIMD4(Float(reflection.width), Float(reflection.height), camera[4].z / 2, coefficients)
-            try drawSplats(into: reflection, clearColor: transparent)
-            camera = original
+            if surface == .sky || (surface != .water && strength == 0) {
+                reflection = city // Unused texture slot.
+            } else {
+                reflection = try layer(2)
+                let original = camera
+                if surface == .water {
+                    // Evaluate view-dependent SH from the reflected eye.
+                    camera[1].z.negate()
+                    camera[2].z.negate()
+                    camera[3].z += 2 * waterZ
+                    camera[1].w = -waterZ
+                } else {
+                    camera[6].y = 1 // Reuse the half-resolution pass for ground shadows.
+                }
+                camera[4] = SIMD4(Float(reflection.width), Float(reflection.height), camera[4].z / 2, coefficients)
+                try drawSplats(into: reflection, clearColor: transparent)
+                camera = original
+            }
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
@@ -196,8 +215,22 @@ nonisolated final class GaussianRenderer {
         camera.withUnsafeBytes { raw in
             encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 0)
         }
-        var seconds = time
-        encoder.setFragmentBytes(&seconds, length: MemoryLayout<Float>.size, index: 1)
+        // The solar direction follows a tilted path from east (+X) to west (−X).
+        let phase = (hour - 6) * .pi / 12
+        // Keep background-only settings outside the splat layer cache key.
+        let backdrop: Float
+        switch settings.world {
+        case .earth: backdrop = 0
+        case .space: backdrop = 1
+        case .studio: backdrop = 2
+        case .void: backdrop = 3
+        }
+        let uniforms = [SIMD4(time, cos(phase), sin(phase), backdrop),
+                        SIMD4(settings.nebulaColor, settings.starDensity),
+                        SIMD4<Float>(settings.planet ? settings.planetRadius : 0, 0, 0, 0)]
+        uniforms.withUnsafeBytes { bytes in
+            encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+        }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         if interactive { layers = (camera, city, reflection) }
@@ -214,9 +247,22 @@ struct GaussianViewport: NSViewRepresentable {
     @Environment(\.colorScheme) private var scheme
 
     final class Canvas: MTKView {
+        weak var studio: FLiToStudio?
         var renderer: GaussianRenderer?
         var skybox = false {
             didSet { if skybox != oldValue { needsDisplay = true } }
+        }
+        var surface: FLiToStudio.Surface = .ground {
+            didSet { if surface != oldValue { needsDisplay = true } }
+        }
+        var lightStrength: Float = 0.75 {
+            didSet { if lightStrength != oldValue { needsDisplay = true } }
+        }
+        var environment = GaussianEnvironment() {
+            didSet { if environment != oldValue { needsDisplay = true } }
+        }
+        var displayHour: Float = 18 {
+            didSet { if displayHour != oldValue { needsDisplay = true } }
         }
         var waterLevel: Float = 0.12 {
             didSet { if waterLevel != oldValue { needsDisplay = true } }
@@ -229,6 +275,16 @@ struct GaussianViewport: NSViewRepresentable {
         }
         private let start = CACurrentMediaTime()
         private var seconds: Float { animateWater ? Float(CACurrentMediaTime() - start) : 0 }
+
+        func applyEnvironment(_ studio: FLiToStudio) {
+            self.studio = studio
+            skybox = studio.skybox
+            environment = studio.environment
+            surface = studio.surface
+            lightStrength = studio.lightStrength
+            waterLevel = studio.waterLevel
+            displayHour = studio.skyHour
+        }
 
         private func updatePlayback() {
             let onDemand = probe == nil && !animateWater
@@ -251,7 +307,7 @@ struct GaussianViewport: NSViewRepresentable {
         }
 
         // Render only the viewport, never the surrounding window or controls.
-        func screenshot(angle: (yaw: Float, pitch: Float)? = nil) async throws -> String {
+        func screenshot(angle: (yaw: Float, pitch: Float)? = nil, hour: Float? = nil) async throws -> String {
             try Task.checkCancellation()
             guard let renderer, drawableSize.width > 0, drawableSize.height > 0 else {
                 throw GaussianRenderer.Failure("Gaussian viewport unavailable")
@@ -271,7 +327,9 @@ struct GaussianViewport: NSViewRepresentable {
             let command = try renderer.frame(texture: target, yaw: angle.map { $0.yaw * .pi / 180 } ?? yaw,
                                              pitch: angle.map { $0.pitch * .pi / 180 } ?? pitch,
                                              zoom: angle == nil ? zoom : 1, skybox: skybox,
-                                             waterLevel: waterLevel, time: seconds, background: clearColor)
+                                             waterLevel: waterLevel, surface: surface, lightStrength: lightStrength, settings: environment, time: seconds,
+                                             hour: hour ?? studio?.currentHour() ?? displayHour,
+                                             background: clearColor)
             let error: Error? = await withCheckedContinuation { continuation in
                 command.addCompletedHandler { continuation.resume(returning: $0.error) }
                 command.commit()
@@ -305,7 +363,8 @@ struct GaussianViewport: NSViewRepresentable {
             do {
                 let command = try renderer.frame(texture: drawable.texture, yaw: yaw, pitch: pitch,
                                                  zoom: zoom, skybox: skybox,
-                                                 waterLevel: waterLevel, time: seconds, interactive: true,
+                                                 waterLevel: waterLevel, surface: surface, lightStrength: lightStrength, settings: environment, time: seconds,
+                                                 hour: studio?.currentHour() ?? displayHour, interactive: true,
                                                  background: clearColor)
                 if let probe {
                     drawable.addPresentedHandler { frame in
@@ -357,9 +416,9 @@ struct GaussianViewport: NSViewRepresentable {
         studio.canvas = view
         let sceneChanged = view.renderer !== renderer
         view.renderer = renderer
-        view.skybox = studio.skybox
-        view.waterLevel = studio.waterLevel
-        view.animateWater = studio.skybox && !reduceMotion && studio.job == nil
+        view.applyEnvironment(studio)
+        view.animateWater = studio.skybox && studio.environment.world == .earth && (studio.surface == .water || studio.dayCycle)
+            && !reduceMotion && studio.job == nil
         view.probe = probe
         view.report = { failure = $0 }
         let color = scheme.studioColor(.mqViewport)
