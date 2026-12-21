@@ -47,7 +47,7 @@ final class FLiToStudioTests: XCTestCase {
         try fm.removeItem(at: source)
     }
 
-    private func pixels(_ renderer: GaussianRenderer, yaw: Float = 0, skybox: Bool = false,
+    private func pixels(_ renderer: GaussianRenderer, yaw: Float = 0, pitch: Float = 0, skybox: Bool = false,
                         surface: FLiToStudio.Surface = .water, strength: Float = 0.75,
                         settings: GaussianEnvironment = .init(),
                         time: Float = 0, hour: Float = 18, interactive: Bool = false) async throws -> [UInt8] {
@@ -56,7 +56,7 @@ final class FLiToStudioTests: XCTestCase {
         descriptor.usage = .renderTarget
         descriptor.storageMode = .shared
         let target = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
-        let frame = try renderer.frame(texture: target, yaw: yaw, skybox: skybox,
+        let frame = try renderer.frame(texture: target, yaw: yaw, pitch: pitch, skybox: skybox,
                                        surface: surface, lightStrength: strength, settings: settings,
                                        time: time, hour: hour, interactive: interactive)
         frame.commit()
@@ -147,6 +147,12 @@ final class FLiToStudioTests: XCTestCase {
             scaling: [Float](repeating: 0.02, count: 6), quaternion: [1,0,0,0, 1,0,0,0],
             opacity: [0,0], rgbSH: [Float](repeating: 0, count: 6), shDegree: 0)
         let renderer = try await GaussianRenderer.prepare(data)
+        // At this pitch the eye is below both planes, but bottom rays still point down.
+        let sky = try await pixels(renderer, pitch: -0.41, skybox: true, surface: .sky)
+        for surface in [FLiToStudio.Surface.ground, .water] {
+            let below = try await pixels(renderer, pitch: -0.41, skybox: true, surface: surface)
+            XCTAssertTrue(below == sky, "A plane behind the eye should leave the sky visible")
+        }
         var env = GaussianEnvironment()
         env.world = .space
         let front = try await pixels(renderer, skybox: true, settings: env, interactive: true)
@@ -379,6 +385,13 @@ final class FLiToStudioTests: XCTestCase {
         XCTAssertEqual(canvas.surface, .grass)
         XCTAssertEqual(studio.result?.objects.first?.source, data)
         XCTAssertEqual(canvas.camera, camera)
+        server.capturingSplats = true
+        try await call("setGaussianEnvironment", ["surface": "sand"], fails: true)
+        try await call("orbitGaussianCamera", ["yaw": 0, "pitch": 0, "zoom": 1, "skybox": false], fails: true)
+        XCTAssertEqual(canvas.surface, .grass)
+        XCTAssertTrue(studio.skybox)
+        XCTAssertEqual(canvas.camera, camera)
+        server.capturingSplats = false
         let request = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inspectGaussianScene"}}"#.utf8)
         let (_, reply) = await server.rpc(request)
         let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? JSON)

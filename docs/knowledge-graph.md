@@ -152,6 +152,8 @@ Each viewport hosts the same HUD in its upper-left corner. Only the HUD observes
 
 The Mac FLiTo inspector and [setGaussianEnvironment](MCP.md#environment-presets) share four viewport presets. Space draws stars, a nebula and an optional planet with directional and ambient lighting. Studio and Void provide neutral gradient and black backgrounds. All three skip surface passes and pause the Earth clock. Switching presets preserves the camera, splats and Earth surface. Screenshots include the preset. PLY excludes it.
 
+MCP rejects environment and orbit changes during Gaussian capture. Downward rays draw Earth surfaces only when the camera is above the plane.
+
 Earth defaults to dry ground and 18:00. The inspector and `setGaussianEnvironment` select ground, sand, grass, water or sky alone, lighting strength, water level and time. `orbitGaussianCamera` retains sky and time controls. Four-view inspection samples one hour for all views. Reduce Motion and generation suspend animation. Hiding the viewport freezes the hour.
 
 Metal estimates normals from the shortest rotated splat axis and reduces directional shading for ambiguous shapes. The half-resolution pass projects shadows onto dry surfaces or mirrors splats for water. Only water feathers low splats. Sky alone skips the second pass. Interactive lighting refreshes at five-minute simulated intervals during the two-minute cycle, reusing the cached layers between changes. These effects leave source arrays, scene bounds and PLY exports unchanged.

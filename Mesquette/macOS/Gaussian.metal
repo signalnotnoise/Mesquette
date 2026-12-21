@@ -341,10 +341,10 @@ fragment half4 duskSky(float4 pixel [[position]], constant Camera &cam [[buffer(
     sky = mix(sky, mist, smoothstep(.48f,.84f,cloud) * (1 - smoothstep(.1f,.49f,h)) * .66f);
 
     int surfaceID = int(cam.surface.x);
-    if (h < 0 && surfaceID != SkyOnly) {
-        // Intersect the same horizontal plane for every camera angle.
-        float3 eye = cam.back.xyz * (cam.back.w / cam.center.w);
-        float depth = max(0.f, eye.z - cam.up.w / cam.center.w) / max(-h, .001f);
+    float3 eye = cam.back.xyz * (cam.back.w / cam.center.w);
+    float heightAbovePlane = eye.z - cam.up.w / cam.center.w;
+    if (h < 0 && heightAbovePlane > 0 && surfaceID != SkyOnly) {
+        float depth = heightAbovePlane / max(-h, .001f);
         float2 surface = eye.xy + depth * ray.xy;
         if (surfaceID != Water) {
             float3 base = surfaceID == Sand ? float3(.91,.76,.54) :
@@ -353,7 +353,7 @@ fragment half4 duskSky(float4 pixel [[position]], constant Camera &cam [[buffer(
             float contrast = surfaceID == Grass ? .48f : .17f;
             base *= 1 + contrast * (grain - .5f) * (1 - smoothstep(2.f,9.f,depth));
             float shade = 0;
-            if (cam.sun.w > 0 && eye.z > cam.up.w / cam.center.w) {
+            if (cam.sun.w > 0) {
                 float2 blur = 2.f / cam.viewport.xy;
                 shade = .6f * reflection.sample(linearClamp, st, level(0)).a
                       + .1f * (reflection.sample(linearClamp, st+blur, level(0)).a
@@ -380,14 +380,12 @@ fragment half4 duskSky(float4 pixel [[position]], constant Camera &cam [[buffer(
             float moonPath = exp(-20.f*distance(glint,moon)) * night;
             water += (light*sunPath + float3(.44,.62,1)*moonPath) * (1.2f + ripple);
             water = mix(water, horizon, (.46f + .4f*ripple) * exp(14.f*h));
-            if (eye.z > cam.up.w / cam.center.w) {
-                float2 offset = float2(.014f * chop * visibility, .078f * ripple);
-                float4 reflected = reflection.sample(linearClamp, st + offset, level(0));
-                float strength = .68f * pow(saturate(1 + h), 1.25f);
-                // The transparent splat pass already premultiplied the reflected light.
-                water = water * (1 - strength * reflected.a)
-                      + strength * reflected.rgb * float3(.85,.94,1);
-            }
+            float2 offset = float2(.014f * chop * visibility, .078f * ripple);
+            float4 reflected = reflection.sample(linearClamp, st + offset, level(0));
+            float strength = .68f * pow(saturate(1 + h), 1.25f);
+            // The transparent splat pass already premultiplied the reflected light.
+            water = water * (1 - strength * reflected.a)
+                  + strength * reflected.rgb * float3(.85,.94,1);
             sky = mix(water, sky, smoothstep(-.006f,0.f,h));
         }
     }

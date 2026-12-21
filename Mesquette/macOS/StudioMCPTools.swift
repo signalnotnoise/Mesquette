@@ -259,6 +259,7 @@ extension StudioMCPServer {
         }
 
         func applyEnvironment() throws {
+            guard !capturingSplats else { throw Failure("Wait for Gaussian capture to finish") }
             func setting(_ key: String, range: ClosedRange<Float>) throws -> Float? {
                 guard let value = args[key] else { return nil }
                 guard let value = number(value), range.contains(value) else { throw Failure("Invalid \(key)") }
