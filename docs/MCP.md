@@ -1,6 +1,6 @@
 # Mesquette MCP reference
 
-Use the Mac studio as a local 3D workspace from an MCP client. Start with [connection setup](#connect), then try a [mesh or Gaussian scene](#scene-workflows). The [tool reference](#tool-reference) covers all 23 tools.
+Use the Mac studio as a local 3D workspace from an MCP client. Start with [connection setup](#connect), then try a [mesh or Gaussian scene](#scene-workflows). The [tool reference](#tool-reference) covers all 24 tools.
 
 ## Connect
 
@@ -49,14 +49,53 @@ All arguments are required unless marked optional. Use `{}` for no arguments. Un
 
 | Tool | View | Arguments | Result and requirements |
 |---|---|---|---|
-| `getScene` | Both | `{}` | Mesh returns `sceneId`, `newSceneStatus`, `camera` and visible `entities`. Gaussian returns `viewport: "flito"`, `up: "Z"`, `busy`, `ready`, `splatCount`, `skybox`, `entities` and camera when available. |
+| `getScene` | Both | `{}` | Mesh returns `sceneId`, `newSceneStatus`, `camera` and visible `entities`. Gaussian returns `viewport: "flito"`, `up: "Z"`, `busy`, `ready`, `splatCount`, all [environment settings](#environment-presets), `entities` and camera when available. |
 | `getSceneSize` | Both | `{}` | World vectors `min`, `max`, `size`. Empty mesh scenes return `{"empty":true}`. Gaussian bounds measure splat centers and require a preview. |
 | `createScene` | Mesh | `{}` | Requests local approval in a single idle studio. Returns `status`. Poll `getScene.newSceneStatus` as described below. |
 | `moveCamera` | Mesh | `eye`, `target` vectors | Unlock the camera first. Keep points at least 0.18 units apart. Returns the actual `eye`, `target`, `mode` after rig limits. |
 | `frameScene` | Both | `{}` | Fits visible meshes with camera unlocked. In Gaussian mode resets yaw and pitch to zero and zoom to 1. Returns `camera`. |
-| `orbitGaussianCamera` | Gaussian | `yaw` −360…360°, `pitch` −88.8…88.8°, `zoom` 0.3…6, optional `skybox` boolean | Sets absolute orbit and returns `camera`. Omit `skybox` to keep its setting. Read it back with `getScene`. Water level is a local control. |
+| `setGaussianEnvironment` | Gaussian | All optional. `environment`, `surface`, `skybox`, `timeOfDay`, `dayCycle`, `lightStrength`, `waterLevel`, `starDensity`, `nebulaColor`, `planet`, `planetRadius`, `sunIntensity`, `ambientLight` | Returns the settings below. Works before generation and leaves the camera and objects in place. |
+| `orbitGaussianCamera` | Gaussian | `yaw` −360…360°, `pitch` −88.8…88.8°, `zoom` 0.3…6, optional booleans `skybox` and `dayCycle`, optional decimal `timeOfDay` (0 ≤ hour < 24) | Sets absolute orbit and returns `camera`. Read environment settings with `getScene`. |
 | `takeScreenshot` | Both | `{}` | Capture permission. One viewport PNG. Gaussian uses the current camera with a maximum edge of 1,600 pixels. |
 | `inspectGaussianScene` | Gaussian | `{}` | Capture permission and an idle preview. Four alternating label/PNG pairs at 768 × 768. Front (0°, 0°), right (90°, 0°), rear (180°, 0°), elevated (45°, 40°) in yaw/pitch order. Leaves the camera unchanged. |
+
+### Environment presets
+
+Use `setGaussianEnvironment` before or after generating objects. Read the same fields in `getScene`. These are local viewport settings. They affect screenshots and four-view inspection and leave exported PLY data unchanged.
+
+| Argument | Values | Default and behavior |
+|---|---|---|
+| `environment` | `earth`, `space`, `studio`, `void` | Earth. Space has an orbital sky. Studio uses a neutral gradient. Void is black. |
+| `skybox` | Boolean | Off initially. Calling this tool enables the selected preset unless explicitly false. |
+| `surface` | `ground`, `sand`, `grass`, `water`, `sky`, `none` | Ground. Floorless presets report none. On Earth none selects sky. |
+| `timeOfDay` | Decimal hour, 0 ≤ hour < 24 | 18. Setting the hour stops the cycle unless explicitly restarted. |
+| `dayCycle` | Boolean | False. The Earth clock pauses outside Earth and resumes on return if enabled. |
+| `lightStrength` | 0…1 | 0.75, Earth directional lighting and shadows. |
+| `waterLevel` | 0…0.35 | 0.12, water only. |
+| `starDensity` | 0…1 | 0.85, Space star coverage. Zero hides stars. |
+| `nebulaColor` | Six hex digits prefixed with # | #542B88. Use #000000 to hide the nebula. |
+| `planet` | Boolean | True. Controls the Space planet and atmospheric glow. |
+| `planetRadius` | 0.05…0.6 | 0.26 in units of the distance to the planet center. |
+| `sunIntensity` | 0…2 | 1.4, Space sun and directional illumination. |
+| `ambientLight` | 0…1 | 0.35, Space fill light. |
+
+**Example — orbital scene.** Start at yaw 0°, pitch 0° and zoom 1 to see the planet to the right. Orbit to inspect the starfield. No floor, horizon or waterline cuts through the objects.
+
+```json
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"setGaussianEnvironment","arguments":{"environment":"space","surface":"none","starDensity":0.85,"nebulaColor":"#542B88","planet":true,"planetRadius":0.35,"sunIntensity":1.4,"ambientLight":0.15}}}
+```
+
+Send `{"environment":"earth"}` to restore the previous Earth surface. A named Earth surface by itself also selects Earth. Combining a floorless preset with any surface except `none` fails without applying changes. Omitted Space parameters persist.
+
+**Choosing a surface.** Call `setGaussianEnvironment` with `ground` for neutral matte ground (default), `grass` for a meadow, `sand` for a desert, `sky` for a floating subject or `water` for a harbor. Only water fades low splats and reflects the scene. Its level defaults to 0.12 relative to the smaller of scene height and radius. Dry surfaces sit at the lowest splat center. The lighting slider defaults to 0.75. Zero disables directional shading and projected shadows. Lighting uses approximate normals and leaves exported data unchanged.
+
+The tool enables the environment unless `skybox` is explicitly false. Omitted surface, water level and strength settings persist. Read `getScene` before modifying an existing composition. For example, use this call for a greenhouse on dry ground at 08:30.
+
+```json
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"setGaussianEnvironment","arguments":{"surface":"ground","lightStrength":0.8,"timeOfDay":8.5}}}
+```
+
+**Earth day cycle.** Enable `skybox` to see the environment. The default hour is 18. Set `timeOfDay` to 6.5 for 06:30. Setting an hour stops the clock unless you also pass `dayCycle: true`. A cycle lasts 120 seconds. Send `dayCycle: false` alone with the required orbit arguments to hold the current time. Other camera changes preserve the settings. Reduce Motion, active generation and hiding the sky or viewport pause the clock. The cycle flag reports the requested setting during a pause. Four-view inspection holds the same hour across all views.
 
 **New Scene is destructive.** Wait while the status is `pending` or `saving`. Only `created` indicates a reset. Refresh the scene ID and discard prior mesh entity and generation job IDs. Approval clears mesh history, copies, pins and undo. The optional USDZ save includes visible transformed meshes only. Cancellation (`cancelled`) and save failure (`failed`) preserve the scene. No tool can approve the dialog.
 
@@ -149,7 +188,7 @@ These examples use illustrative IDs. A request's JSON-RPC `id` correlates the re
 **Orbit a ready FLiTo scene and enable the dusk sky**
 
 ```json
-{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"orbitGaussianCamera","arguments":{"yaw":35,"pitch":15,"zoom":1.2,"skybox":true}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"orbitGaussianCamera","arguments":{"yaw":35,"pitch":15,"zoom":1.2,"skybox":true,"timeOfDay":18,"dayCycle":false}}}
 ```
 
 ```json
@@ -192,7 +231,7 @@ Use `generateBatch` for variations of a single object. To start from a photo, en
 
 Select FLiTo and enable Image, Capture and Export. Supply the host with two isolated PNGs, such as a lighthouse and a boat. The host must be able to encode the file bytes or supply them through a tool adapter. Mesquette cannot fetch the files by name. Give the host this task.
 
-> Read getScene and preserve existing objects. Submit the lighthouse with generateFromImage using model flito and its base64 bytes. Poll getGenerationStatus until completed. Repeat for the boat. Stop on failure. Use the returned entity IDs to place the lighthouse at [0,0,0] and the boat at [0.4,0.8,0]. Set the boat's scale to 0.4. Call orbitGaussianCamera with yaw 35, pitch 15, zoom 1.2 and skybox true. Inspect all four views with inspectGaussianScene and adjust horizontal spacing with placeEntity. Keep Z for height. Show the final takeScreenshot, export the combined scene with exportGaussianPLY and poll getExportStatus for the path.
+> Read getScene and preserve existing objects. Call setGaussianEnvironment with surface water and waterLevel 0.12. Submit the lighthouse with generateFromImage using model flito and its base64 bytes. Poll getGenerationStatus until completed. Repeat for the boat. Stop on failure. Use the returned entity IDs to place the lighthouse at [0,0,0] and the boat at [0.4,0.8,0]. Set the boat's scale to 0.4. Call orbitGaussianCamera with yaw 35, pitch 15, zoom 1.2 and skybox true. Inspect all four views with inspectGaussianScene and adjust horizontal spacing with placeEntity. Keep Z for height. Show the final takeScreenshot, export the combined scene with exportGaussianPLY and poll getExportStatus for the path.
 
 The four inspection views keep the chosen camera intact. If the client cannot interpret PNGs, show them to the operator before adjusting placement.
 

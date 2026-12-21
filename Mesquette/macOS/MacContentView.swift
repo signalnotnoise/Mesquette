@@ -18,6 +18,7 @@ struct MacContentView: View {
     @State private var mcp = StudioMCPServer()
     @State private var isPinning = false
     @State private var stats = ViewportStatsModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceSkyMotion
     @State private var metalStats = ViewportStatsModel()
     @AppStorage("mesquette.showGenerationHistory") private var isHistoryVisible = false
     @AppStorage("mesquette.showViewportStats") private var isStatsVisible = false
@@ -97,6 +98,11 @@ struct MacContentView: View {
                             GaussianViewport(renderer: renderer, studio: splats,
                                              probe: isStatsVisible && splats.job == nil ? metalStats.probe : nil,
                                              failure: $splats.failure)
+                                .onChange(of: splats.environment.world == .earth && splats.dayCycle && splats.skybox && !reduceSkyMotion && splats.job == nil,
+                                          initial: true) { _, playing in
+                                    splats.updateCycle(playing: playing)
+                                }
+                                .onDisappear { splats.updateCycle(playing: false) }
                         } else if splats.job != nil {
                             ProgressView(splats.phase)
                         } else {

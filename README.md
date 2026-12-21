@@ -28,6 +28,10 @@ Mac Debug downloads about 5 GB from [signalNotNoise/flito-mlx](https://huggingfa
 
 Use **Export PLY…** before clearing the preview or closing the window. The binary 3D Gaussian PLY includes opacity, scale, rotation and spherical harmonics for use in a splat viewer. Choose another photo and click **Add to scene** to keep multiple objects together. **Clear scene** removes the temporary Gaussian objects. Mesh history stays separate.
 
+After generating a FLiTo scene, turn on **Environment** and choose a preset. **Space** surrounds the scene with stars, a nebula and an optional planet. Adjust the star density, nebula color, planet radius, sun and ambient light. **Studio** uses a neutral gradient. **Void** uses black. These three presets hide the floor and pause Earth playback. Switch back to Earth to recover the previous surface.
+
+In **Earth**, choose Ground (default), Sand, Grass, Water or Sky only. Lighting adjusts the strength of directional light and projected ground shadows. Only Water uses reflections and a waterline. Scrub **Time of day** in 15-minute steps or enable **Day cycle** for a two-minute loop. Turn the cycle off to hold the current hour. Try 06:00 with yaw 180° for sunrise or 18:00 with yaw 0° for sunset. Reduce Motion pauses playback. Lighting is a viewport effect and leaves exported PLY colors unchanged.
+
 ## Requirements
 
 - Apple Silicon Mac (building) / Apple Silicon device (running)
@@ -102,7 +106,7 @@ and run `scripts/check-knowledge-graph.sh` — see [AGENTS.md](AGENTS.md).
 
 ## Local MCP director on Mac
 
-See the [MCP reference](docs/MCP.md) for all 23 tools, viewport compatibility, permissions, JSON examples, troubleshooting and Codex and Ollama workflows.
+See the [MCP reference](docs/MCP.md) for all 24 tools, viewport compatibility, permissions, JSON examples, troubleshooting and Codex and Ollama workflows.
 
 Click **MCP** in the lower right of the viewport, enable local control and choose **Copy session token**. Only one window can own port 8765. The server is off by default. Turning it off or closing the studio revokes the token and the separate screenshot, text generation, image generation and export permissions. Jobs already submitted may finish. Session job IDs expire when the listener stops. Switching viewports preserves access to existing jobs with their original permissions.
 
@@ -143,11 +147,12 @@ T3 project registration uses `http://127.0.0.1:8765/mcp` with the Authorization 
 | `exportEntity`, `exportScene` | Enable local exports. Supply `format` (`usdz` or `obj`) and for an entity its `id`. Exports one flattened world-space mesh including visible copies, excluding studio fixtures. USDZ supports baked color. OBJ uses one average material. |
 | `getExportStatus` | Poll with `jobId`. Returns the unique local file path and optional MTL path in the app's Application Support/Mesquette/Exports directory. No caller-supplied paths. |
 | `takeScreenshot` | PNG of the active viewport. Gaussian captures use the current camera and a maximum edge of 1,600 pixels. Enable **Allow viewport screenshots** separately. |
-| `orbitGaussianCamera` | FLiTo only. Absolute `yaw` (−360…360°), `pitch` (−88.8…88.8°) and `zoom` (0.3…6). Optional boolean `skybox` toggles dusk. |
+| `setGaussianEnvironment` | FLiTo only. Choose `earth`, `space`, `studio` or `void` without moving the camera. See [all settings and the Space example](docs/MCP.md#environment-presets). |
+| `orbitGaussianCamera` | FLiTo only. Absolute `yaw` (−360…360°), `pitch` (−88.8…88.8°) and `zoom` (0.3…6). Optional `skybox` and `dayCycle` booleans and decimal `timeOfDay` (0 ≤ hour < 24) control the environment. |
 | `inspectGaussianScene` | FLiTo only. No arguments. Requires screenshot permission. Returns four labeled PNGs without moving the camera. |
 | `exportGaussianPLY` | FLiTo only. No arguments. Enable local exports and poll `getExportStatus` for the combined world-space PLY. |
 
-When FLiTo is selected locally, `getScene` reports readiness, splat count, skybox and camera. `getSceneSize` measures splat centers in Z-up coordinates. `frameScene` resets the camera. Mesh rotations, mesh exports and scene resets stay unavailable in this mode.
+When FLiTo is selected locally, `getScene` reports readiness, splat count, preset, Space settings, surface, lighting strength, water level, skybox, time of day, cycle setting and camera. `getSceneSize` measures splat centers in Z-up coordinates. `frameScene` resets the camera. Mesh rotations, mesh exports and scene resets stay unavailable in this mode.
 
 **Building a Gaussian scene through MCP**
 

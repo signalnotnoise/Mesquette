@@ -48,13 +48,17 @@ final class FLiToStudioTests: XCTestCase {
     }
 
     private func pixels(_ renderer: GaussianRenderer, yaw: Float = 0, skybox: Bool = false,
-                        time: Float = 0, interactive: Bool = false) async throws -> [UInt8] {
+                        surface: FLiToStudio.Surface = .water, strength: Float = 0.75,
+                        settings: GaussianEnvironment = .init(),
+                        time: Float = 0, hour: Float = 18, interactive: Bool = false) async throws -> [UInt8] {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
             width: 129, height: 129, mipmapped: false)
         descriptor.usage = .renderTarget
         descriptor.storageMode = .shared
         let target = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
-        let frame = try renderer.frame(texture: target, yaw: yaw, skybox: skybox, time: time, interactive: interactive)
+        let frame = try renderer.frame(texture: target, yaw: yaw, skybox: skybox,
+                                       surface: surface, lightStrength: strength, settings: settings,
+                                       time: time, hour: hour, interactive: interactive)
         frame.commit()
         await frame.completed()
         if let error = frame.error { throw error }
@@ -101,6 +105,95 @@ final class FLiToStudioTests: XCTestCase {
         let bottom = try XCTUnwrap(png.colorAt(x: x, y: png.pixelsHigh - 1 - y)?.usingColorSpace(.sRGB))
         XCTAssertGreaterThan(top.redComponent, 0.8)
         XCTAssertGreaterThan(bottom.blueComponent, 0.8)
+    }
+
+    func testHarborClockPausesAndWrapsAtMidnight() {
+        let studio = FLiToStudio()
+        studio.skybox = true
+        studio.dayCycle = true
+        studio.updateCycle(playing: true, at: 10)
+        XCTAssertEqual(studio.currentHour(at: 40), 0)
+        studio.updateCycle(playing: false, at: 45)
+        XCTAssertEqual(studio.currentHour(at: 99), 1)
+        studio.updateCycle(playing: true, at: 100)
+        XCTAssertEqual(studio.currentHour(at: 105), 2)
+        studio.setHour(6.5)
+        XCTAssertFalse(studio.dayCycle)
+        XCTAssertEqual(studio.currentHour(at: 200), 6.5)
+    }
+
+    func testHarborLightingChangesSkyAndWaterWithoutRebuildingSplats() async throws {
+        let data = try FLiToGaussianArrays(xyz: [0,0,-1, 0,0,1],
+            scaling: [Float](repeating: 0.02, count: 6), quaternion: [1,0,0,0, 1,0,0,0],
+            opacity: [0,0], rgbSH: [Float](repeating: 0, count: 6), shDegree: 0)
+        let renderer = try await GaussianRenderer.prepare(data)
+        let night = try await pixels(renderer, skybox: true, hour: 0, interactive: true)
+        let noon = try await pixels(renderer, skybox: true, hour: 12, interactive: true)
+        let dawn = try await pixels(renderer, skybox: true, hour: 6, interactive: true)
+        let sunset = try await pixels(renderer, skybox: true, hour: 18, interactive: true)
+        let east = try await pixels(renderer, yaw: .pi, skybox: true, hour: 6, interactive: true)
+        let west = (62 * 129 + 105) * 4 + 1
+        XCTAssertGreaterThan(sunset[west], dawn[west])
+        XCTAssertGreaterThan(east[west], dawn[west])
+        XCTAssertGreaterThan(noon[0], night[0])
+        XCTAssertGreaterThan(noon[124 * 129 * 4], night[124 * 129 * 4])
+        let plain = try await pixels(renderer)
+        let plainNight = try await pixels(renderer, hour: 0)
+        XCTAssertEqual(plain, plainNight)
+    }
+
+    func testFloorlessEnvironmentsAndOrbit() async throws {
+        let data = try FLiToGaussianArrays(xyz: [0,0,-1, 0,0,1],
+            scaling: [Float](repeating: 0.02, count: 6), quaternion: [1,0,0,0, 1,0,0,0],
+            opacity: [0,0], rgbSH: [Float](repeating: 0, count: 6), shDegree: 0)
+        let renderer = try await GaussianRenderer.prepare(data)
+        var env = GaussianEnvironment()
+        env.world = .space
+        let front = try await pixels(renderer, skybox: true, settings: env, interactive: true)
+        let later = try await pixels(renderer, skybox: true, settings: env, time: 1, interactive: true)
+        XCTAssertTrue(front == later, "Space should have no animated water")
+        let back = try await pixels(renderer, yaw: .pi, skybox: true, settings: env, interactive: true)
+        XCTAssertTrue(front != back)
+        let wrap = try await pixels(renderer, yaw: 2 * .pi, skybox: true, settings: env, interactive: true)
+        let difference = zip(front, wrap).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        XCTAssertLessThan(difference, front.count)
+        env.planet = false
+        let stars = try await pixels(renderer, skybox: true, settings: env, interactive: true)
+        XCTAssertTrue(front != stars)
+        env.world = .void
+        let black = try await pixels(renderer, skybox: true, settings: env)
+        XCTAssertTrue(black.enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element == 0 })
+        env.world = .studio
+        let studio = try await pixels(renderer, skybox: true, settings: env)
+        XCTAssertNotEqual(studio[0], studio[(64 * 129 + 64) * 4])
+    }
+
+    func testDrySurfaceLightingAndProjectedShadow() async throws {
+        let data = try FLiToGaussianArrays(xyz: [0,0,-1, 0,0,1, 0,0,0],
+            scaling: [0.01,0.01,0.01, 0.01,0.01,0.01, 0.01,0.16,0.16],
+            quaternion: [1,0,0,0, 1,0,0,0, 1,0,0,0],
+            opacity: [0,0,1], rgbSH: [Float](repeating: 0, count: 9), shDegree: 0)
+        let renderer = try await GaussianRenderer.prepare(data)
+        let dawn = try await pixels(renderer, skybox: true, surface: .ground, hour: 6, interactive: true)
+        let dusk = try await pixels(renderer, skybox: true, surface: .ground, hour: 18, interactive: true)
+        let center = (64 * 129 + 64) * 4 + 2
+        XCTAssertGreaterThan(Int(dawn[center]) - Int(dusk[center]), 50)
+        let lit = try await pixels(renderer, skybox: true, surface: .ground, hour: 12, interactive: true)
+        let unlit = try await pixels(renderer, skybox: true, surface: .ground, strength: 0, hour: 12, interactive: true)
+        // Noon projects the center to (-0.21, -0.72, -1) in the Z-up scene.
+        let shadow = (115 * 129 + 28) * 4 + 2
+        // The half-resolution shadow center can land between pixels.
+        let attenuation = (112...118).map { y -> Int in
+            let index = (y * 129 + 28) * 4 + 2
+            return Int(unlit[index]) - Int(lit[index])
+        }
+        XCTAssertGreaterThan(attenuation.max() ?? 0, 10)
+        for surface in [FLiToStudio.Surface.grass, .sand, .sky] {
+            let first = try await pixels(renderer, skybox: true, surface: surface, interactive: true)
+            let next = try await pixels(renderer, skybox: true, surface: surface, time: 1, interactive: true)
+            XCTAssertEqual(first, next)
+            XCTAssertNotEqual(first[shadow], dusk[shadow])
+        }
     }
 
     func testAnimatedHarborReflectsSplatColor() async throws {
@@ -193,6 +286,15 @@ final class FLiToStudioTests: XCTestCase {
         }
         try await call("getScene")
         try await call("frameScene", fails: true)
+        XCTAssertEqual(studio.surface, .ground)
+        try await call("setGaussianEnvironment", ["surface": "sand", "timeOfDay": 10, "lightStrength": 0.5])
+        XCTAssertTrue(studio.skybox)
+        XCTAssertEqual(studio.surface, .sand)
+        XCTAssertEqual(studio.lightStrength, 0.5)
+        try await call("setGaussianEnvironment", ["surface": "bogus"], fails: true)
+        try await call("setGaussianEnvironment", ["surface": "grass", "lightStrength": true], fails: true)
+        try await call("setGaussianEnvironment", ["surface": "grass", "waterLevel": 1], fails: true)
+        XCTAssertEqual(studio.surface, .sand)
         let data = try FLiToGaussianArrays(xyz: [0,0,0], scaling: [0.001,0.002,0.001],
             quaternion: [1,0,0,0], opacity: [1], rgbSH: [1,0,0], shDegree: 0)
         let renderer = try await GaussianRenderer.prepare(data)
@@ -214,6 +316,23 @@ final class FLiToStudioTests: XCTestCase {
         try await call("orbitGaussianCamera", ["yaw": 0, "pitch": 0, "zoom": 1, "skybox": true])
         XCTAssertTrue(canvas.skybox)
         XCTAssertTrue(studio.skybox)
+        let orbit: JSON = ["yaw": 0, "pitch": 0, "zoom": 1]
+        for invalid in [true, -1, 24, "noon"] as [Any] {
+            var args = orbit
+            args["timeOfDay"] = invalid
+            args["skybox"] = false
+            try await call("orbitGaussianCamera", args, fails: true)
+            XCTAssertTrue(studio.skybox)
+        }
+        try await call("orbitGaussianCamera", ["yaw": 0, "pitch": 0, "zoom": 1, "dayCycle": 1], fails: true)
+        try await call("orbitGaussianCamera", ["yaw": 0, "pitch": 0, "zoom": 1, "dayCycle": true])
+        XCTAssertTrue(studio.dayCycle)
+        try await call("orbitGaussianCamera", ["yaw": 0, "pitch": 0, "zoom": 1, "timeOfDay": 6.5])
+        let read = try await call("getScene")
+        let state = try XCTUnwrap(read["text"] as? String)
+        let values = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(state.utf8)) as? JSON)
+        XCTAssertEqual(values["timeOfDay"] as? Double, 6.5)
+        XCTAssertEqual(values["dayCycle"] as? Bool, false)
         try await call("frameScene")
         XCTAssertEqual(canvas.camera["zoom"], 1)
         try await call("createScene", fails: true)
@@ -233,6 +352,33 @@ final class FLiToStudioTests: XCTestCase {
         XCTAssertNotNil(NSImage(data: try XCTUnwrap(Data(base64Encoded: encoded))))
         canvas.orbit(yaw: 33, pitch: 11, zoom: 2)
         let camera = canvas.camera
+        let space = try await call("setGaussianEnvironment", [
+            "environment": "space", "surface": "none", "starDensity": 0.85, "nebulaColor": "#542B88",
+            "planet": true, "planetRadius": 0.35, "sunIntensity": 1.4, "ambientLight": 0.15
+        ])
+        let text = try XCTUnwrap(space["text"] as? String)
+        let output = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON)
+        XCTAssertEqual(output["surface"] as? String, "none")
+        XCTAssertEqual(output["nebulaColor"] as? String, "#542B88")
+        XCTAssertEqual(canvas.environment.world, .space)
+        XCTAssertEqual(canvas.environment.planetRadius, 0.35)
+        let previous = studio.environment
+        for invalid in [["environment": "space", "surface": "water"], ["nebulaColor": "#123"],
+                        ["environment": "studio", "planetRadius": 1], ["planet": 1]] as [JSON] {
+            try await call("setGaussianEnvironment", invalid, fails: true)
+            XCTAssertEqual(studio.environment, previous)
+        }
+        try await call("setGaussianEnvironment", ["environment": "earth"])
+        XCTAssertEqual(canvas.surface, .sand)
+        XCTAssertEqual(canvas.camera, camera)
+        try await call("setGaussianEnvironment", ["surface": "water", "waterLevel": 0.25])
+        XCTAssertEqual(canvas.camera, camera)
+        XCTAssertEqual(canvas.waterLevel, 0.25)
+        XCTAssertEqual(canvas.surface, .water)
+        try await call("setGaussianEnvironment", ["surface": "grass"])
+        XCTAssertEqual(canvas.surface, .grass)
+        XCTAssertEqual(studio.result?.objects.first?.source, data)
+        XCTAssertEqual(canvas.camera, camera)
         let request = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inspectGaussianScene"}}"#.utf8)
         let (_, reply) = await server.rpc(request)
         let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? JSON)
@@ -258,6 +404,8 @@ final class FLiToStudioTests: XCTestCase {
         XCTAssertEqual(studio.result?.objects.map(\.id), [id])
         studio.select(model.generationModel, appModel: model)
         try await call("frameScene", fails: true)
+        try await call("setGaussianEnvironment", ["surface": "sand"], fails: true)
+        XCTAssertEqual(studio.surface, .grass)
     }
 
     func testSceneCapacityChecksPeakAndSingleBufferLimits() throws {
