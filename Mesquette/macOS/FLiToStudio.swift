@@ -1,6 +1,8 @@
 #if os(macOS)
+import HybridMetal
 import SwiftUI
 import Metal
+import SceneKit
 import simd
 import MLX3DRuntime
 import FLiToRuntime
@@ -12,10 +14,49 @@ nonisolated struct SplatPreview: Sendable {
         let source: FLiToGaussianArrays
         var position = SIMD3<Float>.zero
         var scale: Float = 1
+        var nozzles: [SIMD3<Float>] = []
+        var plume = SIMD3<Float>.zero
+        var localBounds: (SIMD3<Float>, SIMD3<Float>)?
     }
 
     var objects: [Object]
     var count: Int { objects.reduce(0) { $0 + $1.source.count } }
+
+    // Scan each new source once off the main actor. Copies inherit its bounds.
+    @concurrent func prepared() async throws -> (SplatPreview, FLiToGaussianArrays) {
+        #if HYBRID_ANIMATION
+        var scene = self
+        for i in objects.indices where objects[i].localBounds == nil {
+            let xyz = objects[i].source.xyz
+            var low = SIMD3<Float>(repeating: .infinity), high = -low
+            for k in stride(from: 0, to: xyz.count, by: 3) {
+                if k.isMultiple(of: 49152) { try Task.checkCancellation() }
+                let point = SIMD3(xyz[k], xyz[k+1], xyz[k+2])
+                low = simd_min(low, point)
+                high = simd_max(high, point)
+            }
+            scene.objects[i].localBounds = (low, high)
+        }
+        return (scene, try await combined(local: true))
+        #else
+        return (self, try await combined())
+        #endif
+    }
+
+    #if HYBRID_ANIMATION
+    func transforms(_ poses: [UUID: StudioAnimation.Pose]) -> [GaussianTransform] {
+        var start = 0
+        return objects.map { object in
+            let end = start + object.source.count
+            defer { start = end }
+            let pose = poses[object.id] ?? StudioAnimation.Pose()
+            let q = pose.rotation
+            return GaussianTransform(range: start..<end, translation: object.position + pose.offset,
+                                     rotation: SIMD4(q.real, q.imag.x, q.imag.y, q.imag.z),
+                                     scale: object.scale * pose.scale)
+        }
+    }
+    #endif
 
     // Estimate incremental peak usage before reserving any arrays. The current
     // footprint already includes the source snapshots and previous preview.
@@ -36,19 +77,24 @@ nonisolated struct SplatPreview: Sendable {
         } else {
             // Largest buffer is either projected ellipses or SH coefficients.
             guard count <= maxBuffer / max(48, 12 * coefficients) else { throw failure }
-            bytesPerPoint = joined + attributes + 48 + 4 // projected data and sort indices
+            #if HYBRID_ANIMATION
+            // Budget both the primary and the lazy water-reflection projection buffers.
+            bytesPerPoint = joined + attributes + 2 * 48 + 4
+            #else
+            bytesPerPoint = joined + attributes + 48 + 4
+            #endif
         }
         let overhead: UInt64 = 1 << 20 // histogram, indirect arguments, header and alignment
         guard available >= overhead, UInt64(count) <= (available - overhead) / UInt64(bytesPerPoint)
         else { throw failure }
     }
 
-    // Use the same world-space snapshot for rendering and PLY. Never accumulate edits
-    // on already transformed centers. Uniform scale leaves orientation and SH unchanged.
-    @concurrent func combined(exporting: Bool = false) async throws -> FLiToGaussianArrays {
+    // Development rendering uploads local data once. Exports and the standalone
+    // renderer bake absolute placement from the same unmodified source arrays.
+    @concurrent func combined(exporting: Bool = false, local: Bool = false) async throws -> FLiToGaussianArrays {
         guard let first = objects.first else { throw GaussianRenderer.Failure("Empty scene") }
         try Task.checkCancellation()
-        let reuse = objects.count == 1 && first.position == .zero && first.scale == 1
+        let reuse = objects.count == 1 && (local || (first.position == .zero && first.scale == 1))
         guard let device = MTLCreateSystemDefaultDevice(),
               let footprint = ProcessMemoryReader.currentFootprintBytes() else {
             throw GaussianRenderer.Failure("Unable to check scene memory capacity.")
@@ -72,14 +118,20 @@ nonisolated struct SplatPreview: Sendable {
         for object in objects {
             let data = object.source
             guard data.shDegree == degree else { throw GaussianRenderer.Failure("Incompatible splat colors") }
-            for i in 0..<data.count {
-                if i.isMultiple(of: 16384) { try Task.checkCancellation() }
-                for axis in 0..<3 {
-                    let k = 3 * i + axis
-                    xyz.append(data.xyz[k] * object.scale + object.position[axis])
-                    scales.append(data.scaling[k] * object.scale)
+            if local {
+                xyz.append(contentsOf: data.xyz)
+                scales.append(contentsOf: data.scaling)
+            } else {
+                for i in 0..<data.count {
+                    if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+                    for axis in 0..<3 {
+                        let k = 3 * i + axis
+                        xyz.append(data.xyz[k] * object.scale + object.position[axis])
+                        scales.append(data.scaling[k] * object.scale)
+                    }
                 }
             }
+            try Task.checkCancellation()
             rotations.append(contentsOf: data.quaternion)
             alpha.append(contentsOf: data.opacity)
             colors.append(contentsOf: data.rgbSH)
@@ -104,16 +156,11 @@ nonisolated struct SplatPreview: Sendable {
 
 }
 
-nonisolated struct GaussianEnvironment: Equatable, Sendable {
-    enum World: String, CaseIterable, Sendable { case earth, space, studio, void }
-    var world: World = .earth
-    var starDensity: Float = 0.85
-    var nebulaColor = SIMD3<Float>(84, 43, 136) / 255
-    var planet = true
-    var planetRadius: Float = 0.26
-    var sunIntensity: Float = 1.4
-    var ambientLight: Float = 0.35
+extension HybridMetal.Surface {
+    var name: String { String(describing: self) }
+}
 
+extension GaussianEnvironment {
     var hexColor: String {
         let rgb = nebulaColor * 255
         return String(format: "#%02X%02X%02X", Int(rgb.x.rounded()), Int(rgb.y.rounded()), Int(rgb.z.rounded()))
@@ -123,6 +170,20 @@ nonisolated struct GaussianEnvironment: Equatable, Sendable {
 @MainActor @Observable
 final class FLiToStudio {
     private(set) var isSelected = false
+    var combinedView = false
+    var usesMetal: Bool { isSelected || combinedView }
+    var emptyRenderer: GaussianRenderer?
+    var activeRenderer: GaussianRenderer? { renderer ?? (combinedView ? emptyRenderer : nil) }
+    @ObservationIgnored weak var meshCoordinator: Mac3DPreviewView.Coordinator?
+
+    var visibleMeshes: [GaussianRenderer.Mesh] {
+        guard combinedView, let c = meshCoordinator, let root = c.scnView?.scene?.rootNode else { return [] }
+        return c.addedNodes.merging(c.directorCopies) { original, _ in original }
+            .filter { $0.value.parent === root && !$0.value.isHidden }
+            .compactMap { GaussianRenderer.Mesh(id: $0.key, node: $0.value) }
+            .sorted { $0.id < $1.id }
+    }
+
     static var isAvailable: Bool { HFBundleDownloader.flitoRevision != nil }
 
     func select(_ backend: MLX3DBackend, appModel: AppModel) {
@@ -133,19 +194,7 @@ final class FLiToStudio {
 
     var photo: NSImage?
     var cutout = false
-    // Raw values are the surface IDs shared with Gaussian.metal.
-    enum Surface: Int, CaseIterable {
-        case sky, water, ground, sand, grass
-        var name: String {
-            switch self {
-            case .sky: "sky"
-            case .water: "water"
-            case .ground: "ground"
-            case .sand: "sand"
-            case .grass: "grass"
-            }
-        }
-    }
+    typealias Surface = HybridMetal.Surface
 
     var environment = GaussianEnvironment()
     var surface: Surface = .ground
@@ -178,7 +227,19 @@ final class FLiToStudio {
         }
     }
     var waterLevel: Float = 0.12
-    var result: SplatPreview?
+    var effects = SceneEffects()
+    var animation: StudioAnimation?
+    var result: SplatPreview? {
+        didSet {
+            if !effects.emitters.isEmpty {
+                let ids = Set(result?.objects.map(\.id) ?? [])
+                effects.emitters.removeAll { !ids.contains($0.entityId) }
+            }
+            if let animation, !animation.targets.isSubset(of: Set(result?.objects.map(\.id) ?? [])) {
+                self.animation = nil
+            }
+        }
+    }
     @ObservationIgnored weak var canvas: GaussianViewport.Canvas?
     var renderer: GaussianRenderer?
     var job: Task<Void, Never>?
@@ -190,13 +251,51 @@ final class FLiToStudio {
     private var arranging = false
     var busy: Bool { job != nil || saving || arranging }
 
+    func framing(_ renderer: GaussianRenderer, _ meshes: [GaussianRenderer.Mesh]) -> (SIMD3<Float>, SIMD3<Float>) {
+        #if HYBRID_ANIMATION
+        if let scene = result, !scene.objects.isEmpty {
+            var low = SIMD3<Float>(repeating: .infinity), high = -low
+            for object in scene.objects {
+                guard let box = object.localBounds else { return renderer.bounds(meshes) }
+                low = simd_min(low, box.0 * object.scale + object.position)
+                high = simd_max(high, box.1 * object.scale + object.position)
+            }
+            for mesh in meshes {
+                low = simd_min(low, mesh.low)
+                high = simd_max(high, mesh.high)
+            }
+            return (low, high)
+        }
+        #endif
+        return renderer.bounds(meshes)
+    }
+
     func arrange(_ scene: SplatPreview) async throws {
         guard !busy else { throw GaussianRenderer.Failure("Gaussian scene busy") }
         arranging = true
+        try await install(scene)
+    }
+
+    // Reserve synchronously so another edit cannot race the task's first turn.
+    func beginEdit(_ scene: SplatPreview, completion: @escaping (String?) -> Void) throws -> Task<Void, Never> {
+        guard !busy else { throw GaussianRenderer.Failure("Gaussian scene busy") }
+        arranging = true
+        return Task {
+            do {
+                try await install(scene)
+                completion(nil)
+            } catch { completion(error.localizedDescription) }
+        }
+    }
+
+    private func install(_ scene: SplatPreview) async throws {
         defer { arranging = false }
-        let preview = try await GaussianRenderer.prepare(scene.combined())
         try Task.checkCancellation()
-        result = scene
+        if scene.objects.isEmpty { clearPreview(); return }
+        let (prepared, arrays) = try await scene.prepared()
+        let preview = try await GaussianRenderer.prepare(arrays)
+        try Task.checkCancellation()
+        result = prepared
         renderer = preview
     }
 
@@ -267,12 +366,13 @@ final class FLiToStudio {
                 var scene = result ?? SplatPreview(objects: [])
                 // FLiTo objects use normalized local coordinates. Start each new
                 // object to camera-right, then allow absolute MCP placement.
-                let offset = renderer.map { $0.maximum.y + 0.6 } ?? 0
+                let offset = renderer.map { framing($0, []).1.y + 0.6 } ?? 0
                 scene.objects.append(.init(id: id, source: splats.arrays, position: [0, offset, 0]))
                 phase = "Preparing Gaussian preview…"
-                let preview = try await GaussianRenderer.prepare(scene.combined())
+                let (prepared, arrays) = try await scene.prepared()
+                let preview = try await GaussianRenderer.prepare(arrays)
                 try Task.checkCancellation()
-                result = scene
+                result = prepared
                 renderer = preview
                 status = "completed"
             } catch is CancellationError {
@@ -298,8 +398,7 @@ final class FLiToStudio {
     }
 }
 
-struct FLiToControls: View {
-    let appModel: AppModel
+struct StudioEnvironmentControls: View {
     @Bindable var state: FLiToStudio
 
     @ViewBuilder private var earthControls: some View {
@@ -347,6 +446,36 @@ struct FLiToControls: View {
     }
 
     var body: some View {
+        Toggle("Environment", isOn: $state.skybox)
+        if state.skybox {
+            Picker("Preset", selection: $state.environment.world) {
+                ForEach(GaussianEnvironment.World.allCases, id: \.self) { world in
+                    Text(world.rawValue.capitalized).tag(world)
+                }
+            }
+            if state.environment.world == .earth {
+                earthControls
+            } else if state.environment.world == .space {
+                spaceControls
+            }
+        }
+        DisclosureGroup("Atmosphere and weather") {
+            Slider(value: $state.effects.haze, in: 0...1) { Text("Haze") }
+            Slider(value: $state.effects.fog, in: 0...1) { Text("Fog") }
+            Slider(value: $state.effects.clouds, in: 0...1) { Text("Clouds") }
+            Slider(value: $state.effects.rain, in: 0...1) { Text("Rain") }
+            Slider(value: $state.effects.snow, in: 0...1) { Text("Snow") }
+            Slider(value: $state.effects.lightning, in: 0...1) { Text("Lightning") }
+            Text("Reduce Motion disables lightning.").font(.caption)
+        }
+    }
+}
+
+struct FLiToControls: View {
+    let appModel: AppModel
+    @Bindable var state: FLiToStudio
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Group {
                 Text("Source image").font(.headline)
@@ -380,21 +509,9 @@ struct FLiToControls: View {
                     .disabled(state.photo == nil || !FLiToStudio.isAvailable || state.busy || appModel.isDirectorBusy)
                 if let result = state.result {
                     Text("\(result.objects.count) objects · \(result.count.formatted()) splats · Drag to orbit").font(.callout)
-                    Toggle("Environment", isOn: $state.skybox)
-                    if state.skybox {
-                        Picker("Preset", selection: $state.environment.world) {
-                            ForEach(GaussianEnvironment.World.allCases, id: \.self) { world in
-                                Text(world.rawValue.capitalized).tag(world)
-                            }
-                        }
-                        if state.environment.world == .earth {
-                            earthControls
-                        } else if state.environment.world == .space {
-                            spaceControls
-                        }
-                    }
+                    if !state.combinedView { StudioEnvironmentControls(state: state) }
                     Button(state.saving ? "Saving…" : "Export PLY…") { state.export() }.disabled(state.busy)
-                    Button("Clear scene") { state.clearPreview() }.disabled(state.busy)
+                    Button("Clear splats") { state.clearPreview() }.disabled(state.busy)
                 }
             }
         }

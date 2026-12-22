@@ -156,6 +156,13 @@ struct MacChatPanelView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .disabled(appModel.isDirectorBusy || appModel.isProcessingImage || splats.busy)
+            Toggle("Combined viewport", isOn: $splats.combinedView)
+                .help("Show meshes and splats together in Metal. Turn off for mesh pin editing.")
+            if splats.combinedView { StudioEnvironmentControls(state: splats) }
+            if !splats.isSelected, let failure = splats.failure {
+                Text(failure).foregroundStyle(Color.mqError).textSelection(.enabled)
+                Button("Dismiss") { splats.failure = nil }
+            }
         }
     }
 

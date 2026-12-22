@@ -1,6 +1,9 @@
 #if os(macOS)
+import HybridMetal
 import XCTest
 import AppKit
+import CoreImage
+import SceneKit
 import Metal
 import MetalKit
 import MLX
@@ -10,6 +13,116 @@ import FLiToRuntime
 
 @MainActor
 final class FLiToStudioTests: XCTestCase {
+    #if HYBRID_ANIMATION
+    func testFlightBenchmark() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let jet = env["FLITO_IMAGE"], let city = env["FLITO_CITY"] else {
+            throw XCTSkip("Set FLITO_IMAGE and FLITO_CITY to run the optional flight benchmark.")
+        }
+        let model = AppModel()
+        let studio = FLiToStudio()
+        studio.select(.flito, appModel: model)
+        for path in [jet, city] {
+            studio.photo = try XCTUnwrap(NSImage(contentsOfFile: path))
+            studio.generate(appModel: model)
+            let job = try XCTUnwrap(studio.job)
+            await job.value
+            XCTAssertNil(studio.failure)
+            if studio.failure != nil { return }
+        }
+        var scene = try XCTUnwrap(studio.result)
+        scene.objects[0].position = [2,-0.93,0.93]
+        scene.objects[1].position = [-2,0,-1.9]
+        scene.objects[1].scale = 3.5
+        for p: SIMD3<Float> in [[1,-2.12,2.12],[2.65,1.42,1.2],[0.3,0.98,2.55]] {
+            scene.objects.append(.init(id: UUID(), source: scene.objects[0].source, position: p))
+        }
+        // Optional original Aether districts and interceptor. Reuse the central city twice.
+        if let folder = env["FLITO_DISTRICTS"] {
+            let extras: [(String, Float, SIMD3<Float>)] = [
+                ("r33",1.45,[-1.7,2.65,2.95]), ("r2",2.4,[-2.9,5.2,-2.75]),
+                ("r24",2.45,[-3,-5.35,-2.73]), ("r13",2.1,[0.85,-5.2,-3.1]), ("r1",2.25,[1,5.25,-2.96])
+            ]
+            for (name, scale, position) in extras {
+                studio.clearPreview()
+                studio.photo = try XCTUnwrap(NSImage(contentsOfFile: "\(folder)/\(name).png"))
+                studio.generate(appModel: model)
+                let job = try XCTUnwrap(studio.job)
+                await job.value
+                let object = try XCTUnwrap(studio.result?.objects.first)
+                scene.objects.append(.init(id: object.id, source: object.source, position: position, scale: scale))
+            }
+            for y: Float in [-3.5,3.5] {
+                scene.objects.append(.init(id: UUID(), source: scene.objects[1].source, position: [-7.9,y,-1.9], scale: 3.5))
+            }
+        }
+        let startTime = CACurrentMediaTime()
+        try await studio.arrange(scene)
+        print("FLIGHT prepare seconds=\(CACurrentMediaTime()-startTime)")
+        scene = try XCTUnwrap(studio.result)
+        let renderer = try XCTUnwrap(studio.renderer)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+            width: 1600, height: 1377, mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        let target = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
+        let server = StudioMCPServer()
+        server.splats = studio
+        let aircraft = scene.objects[0]
+        let request = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":["name":"placeEntity","arguments":["id":aircraft.id.uuidString, "position":[3.25,-0.93,0.93]]]
+        ] as [String:Any])
+        let editStart = CACurrentMediaTime()
+        let (_, reply) = await server.rpc(request)
+        print("FLIGHT placement ms=\((CACurrentMediaTime()-editStart)*1000)")
+        let response = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? StudioMCPServer.JSON)
+        let result = try XCTUnwrap(response["result"] as? StudioMCPServer.JSON)
+        XCTAssertNil(result["isError"])
+        scene = try XCTUnwrap(studio.result)
+        XCTAssertEqual(scene.objects[0].position, [3.25,-0.93,0.93])
+        XCTAssertTrue(renderer === studio.renderer)
+        let framing = studio.framing(renderer, [])
+        for (moving, optimized) in [(false,false),(true,false),(true,true)] {
+            var times: [Double] = []
+            for frame in 0..<33 {
+                var poses: [UUID: StudioAnimation.Pose] = [:]
+                if moving {
+                    for i in [0,2,3,4,5] where i < scene.objects.count {
+                        let phase = Float(frame)*0.04 - Float(i)*0.52
+                        var pose = StudioAnimation.Pose()
+                        pose.offset = SIMD3(0.45,-0.7,0.22)*sin(phase)
+                        pose.rotation = simd_quatf(angle: 0.34*sin(phase), axis: simd_normalize([1,-1.36,-0.96]))
+                        poses[scene.objects[i].id] = pose
+                    }
+                }
+                let command = try renderer.frame(texture: target, yaw: -.pi/30, pitch: 8 * .pi/180, zoom: 1.55,
+                    skybox: true, waterLevel: 0.03, surface: .water, lightStrength: 0.46,
+                    time: Float(frame)/30, hour: 17.3, interactive: true, transforms: scene.transforms(poses),
+                    framingBounds: framing, animated: optimized)
+                let elapsed: Double = try await withCheckedThrowingContinuation { continuation in
+                    command.addCompletedHandler { buffer in
+                        if let error = buffer.error { continuation.resume(throwing: error) }
+                        else { continuation.resume(returning: (buffer.gpuEndTime-buffer.gpuStartTime)*1000) }
+                    }
+                    command.commit()
+                }
+                if frame >= 3 { times.append(elapsed) }
+            }
+            if moving {
+                let color = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+                let image = try XCTUnwrap(CIImage(mtlTexture: target, options: [.colorSpace:color]))
+                let png = try XCTUnwrap(CIContext().pngRepresentation(of: image.oriented(.downMirrored), format: .RGBA8, colorSpace: color))
+                let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                attachment.name = optimized ? "playback.png" : "full.png"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            times.sort()
+            print("FLIGHT \(scene.count) moving=\(moving) optimized=\(optimized) GPU ms mean=\(times.reduce(0, +) / Double(times.count)) median=\(times[15]) p95=\(times[28])")
+        }
+    }
+    #endif
+
     #if DEBUG
     func testFLiToUsesPinnedHubWeightsWithoutAppResources() {
         XCTAssertTrue(FLiToStudio.isAvailable)
@@ -50,7 +163,8 @@ final class FLiToStudioTests: XCTestCase {
     private func pixels(_ renderer: GaussianRenderer, yaw: Float = 0, pitch: Float = 0, skybox: Bool = false,
                         surface: FLiToStudio.Surface = .water, strength: Float = 0.75,
                         settings: GaussianEnvironment = .init(),
-                        time: Float = 0, hour: Float = 18, interactive: Bool = false) async throws -> [UInt8] {
+                        time: Float = 0, hour: Float = 18, interactive: Bool = false,
+                        scene: [GaussianRenderer.Mesh] = []) async throws -> [UInt8] {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
             width: 129, height: 129, mipmapped: false)
         descriptor.usage = .renderTarget
@@ -58,13 +172,80 @@ final class FLiToStudioTests: XCTestCase {
         let target = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
         let frame = try renderer.frame(texture: target, yaw: yaw, pitch: pitch, skybox: skybox,
                                        surface: surface, lightStrength: strength, settings: settings,
-                                       time: time, hour: hour, interactive: interactive)
+                                       time: time, hour: hour, interactive: interactive, scene: scene)
         frame.commit()
         await frame.completed()
         if let error = frame.error { throw error }
         var result = [UInt8](repeating: 0, count: 129 * 129 * 4)
         target.getBytes(&result, bytesPerRow: 129 * 4, from: MTLRegionMake2D(0, 0, 129, 129), mipmapLevel: 0)
         return result
+    }
+
+    func testMeshAndSplatOcclusionReversesOnOrbit() async throws {
+        let positions: [Float] = [-1,-1,0, 1,-1,0, 0,1,0]
+        let vertices = SCNGeometrySource(data: positions.withUnsafeBytes { Data($0) },
+            semantic: .vertex, vectorCount: 3, usesFloatComponents: true, componentsPerVector: 3,
+            bytesPerComponent: 4, dataOffset: 0, dataStride: 12)
+        let face = SCNGeometryElement(indices: [Int32(0),1,2], primitiveType: .triangles)
+        let node = SCNNode(geometry: SCNGeometry(sources: [vertices], elements: [face]))
+        node.simdPosition = [0,0,0.5]
+        let mesh = try XCTUnwrap(GaussianRenderer.Mesh(id: UUID(), node: node))
+        XCTAssertEqual(mesh.anchor, [0.5,0,0])
+        let empty = try await GaussianRenderer.empty()
+        let plain = try await pixels(empty, scene: [mesh])
+        let i = (64 * 129 + 64) * 4
+        XCTAssertGreaterThan(plain[i], 30)
+        let data = try FLiToGaussianArrays(xyz: [0,0,0], scaling: [0.25,0.25,0.25],
+            quaternion: [1,0,0,0], opacity: [1], rgbSH: [2,-2,-2], shDegree: 0)
+        let renderer = try await GaussianRenderer.prepare(data)
+        let front = try await pixels(renderer, scene: [mesh])
+        let back = try await pixels(renderer, yaw: .pi, scene: [mesh])
+        XCTAssertEqual(front[i], plain[i])
+        XCTAssertLessThan(back[i], 10)
+        XCTAssertGreaterThan(back[i+2], 240)
+        let sky = try await pixels(renderer, skybox: true, interactive: true, scene: [mesh])
+        XCTAssertNotEqual(sky[0], front[0])
+        // Symmetric bounds stay fixed as the mesh crosses the splat. Only the transform changes.
+        let fixed = try FLiToGaussianArrays(xyz: [0,0,0, -1,0,0, 1,0,0],
+            scaling: [Float](repeating: 0.25, count: 9), quaternion: [1,0,0,0, 1,0,0,0, 1,0,0,0],
+            opacity: [1,0,0], rgbSH: [2,-2,-2, 0,0,0, 0,0,0], shDegree: 0)
+        let cached = try await GaussianRenderer.prepare(fixed)
+        let before = try await pixels(cached, skybox: true, interactive: true, scene: [mesh])
+        node.simdPosition.z = -0.5
+        let moved = try XCTUnwrap(GaussianRenderer.Mesh(id: mesh.id, node: node))
+        let after = try await pixels(cached, skybox: true, interactive: true, scene: [moved])
+        XCTAssertGreaterThan(Int(before[i]), Int(after[i]) + 20)
+
+        // Exercise the live coordinator-to-canvas path with a partially occluded splat.
+        let coordinator = Mac3DPreviewView.Coordinator()
+        let view = SCNView()
+        let scene = SCNScene()
+        view.scene = scene
+        coordinator.scnView = view
+        node.simdPosition = [0.55,0,0.5]
+        scene.rootNode.addChildNode(node)
+        coordinator.addedNodes[mesh.id] = node
+        let studio = FLiToStudio()
+        studio.combinedView = true
+        studio.meshCoordinator = coordinator
+        studio.skybox = true
+        studio.environment.world = .space
+        let canvas = GaussianViewport.Canvas(frame: NSRect(x: 0, y: 0, width: 320, height: 320),
+                                              device: renderer.device)
+        canvas.isPaused = true
+        canvas.renderer = renderer
+        canvas.applyEnvironment(studio)
+        let encoded = try await canvas.screenshot(angle: (0, 0))
+        let png = try XCTUnwrap(Data(base64Encoded: encoded))
+        let image = try XCTUnwrap(NSBitmapImageRep(data: png))
+        let center = try XCTUnwrap(image.colorAt(x: 384, y: 384)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(center.greenComponent, 0.1)
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        attachment.name = "Combined Metal viewport"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        withExtendedLifetime(view) {}
+
     }
 
     func testGaussianDepthBlendingAndOrbit() async throws {
@@ -290,6 +471,13 @@ final class FLiToStudioTests: XCTestCase {
             XCTAssertEqual(result["isError"] as? Bool ?? false, fails, name)
             return try XCTUnwrap((result["content"] as? [JSON])?.first)
         }
+        try await call("setCombinedView", ["enabled": 1], fails: true)
+        try await call("setCombinedView", ["enabled": true])
+        XCTAssertTrue(studio.combinedView)
+        let combined = try await call("getScene")
+        XCTAssertTrue((combined["text"] as? String)?.contains("combined") == true)
+        try await call("setCombinedView", ["enabled": false])
+        XCTAssertTrue(studio.isSelected)
         try await call("getScene")
         try await call("frameScene", fails: true)
         XCTAssertEqual(studio.surface, .ground)
@@ -355,6 +543,46 @@ final class FLiToStudioTests: XCTestCase {
         }
         let shot = try await call("takeScreenshot")
         let encoded = try XCTUnwrap(shot["data"] as? String)
+        let originalSize = canvas.drawableSize
+        canvas.drawableSize = CGSize(width: 321, height: 199)
+        try await call("setSceneEffects", ["haze":0.2])
+        let haze = try await call("takeScreenshot")
+        try await call("setSceneEffects", ["clouds":0.8,"fog":0.5])
+        let volume = try await call("takeScreenshot")
+        XCTAssertNotEqual(haze["data"] as? String, volume["data"] as? String)
+        canvas.drawableSize = originalSize
+        _ = try await call("takeScreenshot")
+        canvas.drawableSize = CGSize(width: 321, height: 199)
+        try await call("setSceneEffects", ["clouds":0,"fog":0])
+        let restored = try await call("takeScreenshot")
+        XCTAssertEqual(haze["data"] as? String, restored["data"] as? String)
+        canvas.drawableSize = originalSize
+        let trail: JSON = ["kind":"contrail","entityId":id.uuidString,"origin":[0,0,0],
+                           "color":[1,1,1],"velocity":[0,0.002,0],"size":0.001,"lifetime":1,"spread":0.001,"rate":32]
+        var sparks = trail
+        sparks["kind"] = "particles"
+        try await call("setSceneEffects", ["fog":0.4,"haze":0.3,"clouds":0.6,"rain":0.1,
+                                           "snow":0.1,"lightning":0.5,"emitters":[trail,sparks]])
+        let storm = try await call("takeScreenshot")
+        XCTAssertNotEqual(storm["data"] as? String, encoded)
+        #if HYBRID_ANIMATION
+        try await call("setAfterburners", ["id":id.uuidString, "nozzles":[[0,0,0]], "plume":[0,0.006,0]])
+        let translation: JSON = ["entityId":id.uuidString, "type":"translation",
+            "keyframes":[["time":0,"value":[0,0,0]],["time":1,"value":[0,0.004,0]]]]
+        try await call("applyAnimation", ["name":"Motion", "duration":1, "loop":false, "tracks":[translation],
+            "camera":[["time":0,"value":[0,0,1]],["time":1,"value":[60,10,2]]]])
+        try await call("seekAnimation", ["time":0])
+        let first = try await call("takeScreenshot")
+        try await call("seekAnimation", ["time":1])
+        let second = try await call("takeScreenshot")
+        XCTAssertNotEqual(first["data"] as? String, second["data"] as? String)
+        try await call("seekAnimation", ["time":0])
+        let repeatFrame = try await call("takeScreenshot")
+        XCTAssertEqual(first["data"] as? String, repeatFrame["data"] as? String)
+        try await call("removeAnimation")
+        try await call("setAfterburners", ["id":id.uuidString, "nozzles":[], "plume":[0,0,0]])
+        #endif
+        try await call("setSceneEffects", ["fog":0,"haze":0,"clouds":0,"rain":0,"snow":0,"lightning":0,"emitters":[]])
         XCTAssertNotNil(NSImage(data: try XCTUnwrap(Data(base64Encoded: encoded))))
         canvas.orbit(yaw: 33, pitch: 11, zoom: 2)
         let camera = canvas.camera
@@ -404,9 +632,23 @@ final class FLiToStudioTests: XCTestCase {
         XCTAssertEqual(canvas.camera, camera)
         try await call("duplicateEntity", ["id": id.uuidString])
         let copy = try XCTUnwrap(studio.result?.objects.last?.id)
+        #if HYBRID_ANIMATION
+        let uploaded = try XCTUnwrap(studio.renderer)
+        #endif
         try await call("placeEntity", ["id": copy.uuidString, "position": [0,2,1]])
         try await call("scaleEntity", ["id": copy.uuidString, "scale": 2])
         let scene = try XCTUnwrap(studio.result)
+        #if HYBRID_ANIMATION
+        XCTAssertTrue(studio.renderer === uploaded)
+        let bounds = studio.framing(uploaded, [])
+        XCTAssertEqual(bounds.0, .zero)
+        XCTAssertEqual(bounds.1, [0,2,1])
+        let transforms = scene.transforms([:])
+        XCTAssertEqual(transforms[1].translation, [0,2,1])
+        XCTAssertEqual(transforms[1].scale, 2)
+        let local = try await scene.combined(local: true)
+        XCTAssertEqual(local.xyz, [0,0,0,0,0,0])
+        #endif
         let arrays = try await scene.combined()
         XCTAssertEqual(arrays.xyz, [0,0,0, 0,2,1])
         XCTAssertEqual(arrays.scaling, data.scaling + data.scaling.map { $0 * 2 })
@@ -415,6 +657,19 @@ final class FLiToStudioTests: XCTestCase {
         XCTAssertEqual(arrays.opacity, data.opacity + data.opacity)
         try await call("removeEntity", ["id": copy.uuidString])
         XCTAssertEqual(studio.result?.objects.map(\.id), [id])
+        try await call("startEntityEdit", ["operation":"scaleEntity","id":id.uuidString], fails:true)
+        try await call("startEntityEdit", ["operation":"duplicateEntity","id":id.uuidString])
+        let edit = try XCTUnwrap(server.editJob)
+        await edit.task.value
+        let status = try await call("getEditStatus", ["jobId":edit.id.uuidString])
+        XCTAssertTrue((status["text"] as? String)?.contains("completed") == true)
+        XCTAssertEqual(studio.result?.objects.count, 2)
+        try await call("getEditStatus", ["jobId":UUID().uuidString], fails:true)
+        try await call("startEntityEdit", ["operation":"removeEntity","id":id.uuidString])
+        let remove = try XCTUnwrap(server.editJob)
+        await remove.task.value
+        XCTAssertEqual(studio.result?.objects.count, 1)
+        XCTAssertNotEqual(studio.result?.objects.first?.id, id)
         studio.select(model.generationModel, appModel: model)
         try await call("frameScene", fails: true)
         try await call("setGaussianEnvironment", ["surface": "sand"], fails: true)

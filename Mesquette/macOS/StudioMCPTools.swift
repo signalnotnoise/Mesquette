@@ -1,4 +1,5 @@
 #if os(macOS)
+import HybridMetal
 import SceneKit
 import AppKit
 import MLX3DRuntime
@@ -8,11 +9,14 @@ extension StudioMCPServer {
     typealias JSON = [String: Any]
 
     enum Tool: String, CaseIterable {
-        case setGaussianEnvironment, orbitGaussianCamera, exportGaussianPLY, inspectGaussianScene
+        case applyAnimation, listAnimations, playAnimation, pauseAnimation, seekAnimation, setPlaybackSpeed, removeAnimation
+        case selectGenerationModel, setGenerationSettings, getRendererStats, getRendererCapabilities
+        case setCombinedView, setGaussianEnvironment, orbitGaussianCamera, exportGaussianPLY, inspectGaussianScene
         case createScene, getScene, getSceneSize, moveCamera, frameScene, placeEntity
         case generateEntity, generateBatch, generateFromImage, getGenerationStatus, cancelGeneration
         case exportEntity, exportScene, getExportStatus
-        case scaleEntity, removeEntity, duplicateEntity
+        case startEntityEdit, getEditStatus
+        case scaleEntity, removeEntity, duplicateEntity, setAfterburners, setSceneEffects
         case rotateOnXEntity, rotateOnYEntity, takeScreenshot
 
         var specification: (description: String, properties: JSON) {
@@ -22,10 +26,23 @@ extension StudioMCPServer {
             let id = ["type": "string", "format": "uuid"]
             var properties: JSON = [:]
             switch self {
+            case .selectGenerationModel:
+                description = "Select the studio generator without starting a job. Image permission for TripoSR or FLiTo, Text or Image for Shap-E. Combined mode preserves both layers."
+                properties = ["model": ["type": "string", "enum": ["shapE", "tripoSR", "flito"]]]
+            case .setGenerationSettings:
+                description = "Update the selected model atomically. Shap-E accepts guidanceScale, steps, seed and removeBackground. Both mesh models accept gridSize, queryBatchSize and usesGPU. TripoSR also accepts imageSide, foregroundPercent, backgroundPercent and threshold. FLiTo accepts only removeBackground. Requires matching generation permission."
+                properties = Tool.settingSchema
+            case .getRendererStats:
+                description = "Read recent FPS, process memoryBytes and visible mesh, triangle, Gaussian object and splat counts. Missing measurements are null."
+            case .getRendererCapabilities:
+                description = "Read viewport, available models, active settings, permissions, environment presets and supported camera controls. Does not change state."
+            case .setCombinedView:
+                description = "Show meshes and splats together in Metal without changing generation model. Uses Z up. Disable for SceneKit pin editing and mesh rotation."
+                properties = ["enabled": ["type": "boolean"]]
             case .inspectGaussianScene:
-                description = "Inspect the whole FLiTo scene from front, right, rear and elevated angles. Returns four labeled PNGs without moving the camera. Requires screenshot permission."
+                description = "Inspect the whole Metal scene from front, right, rear and elevated angles. Returns four labeled PNGs without moving the camera. Requires screenshot permission."
             case .setGaussianEnvironment:
-                description = "FLiTo only. Set the environment without moving the camera, even before generation. Enables the sky unless skybox is false. Choose environment space with surface none for orbital scenes. Customize starDensity, nebulaColor (#RRGGBB), planet, planetRadius, sunIntensity and ambientLight. Studio and void are floorless. On Earth use ground (default), grass or sand for land, sky for no floor, water for reflections. timeOfDay uses decimal hours and pauses playback unless dayCycle is true. lightStrength controls directional lighting and shadows. waterLevel only affects water. Omitted surface and lighting settings persist."
+                description = "FLiTo or combined. Set the environment without moving the camera, even before generation. Enables the sky unless skybox is false. Choose environment space with surface none for orbital scenes. Customize starDensity, nebulaColor (#RRGGBB), planet, planetRadius, sunIntensity and ambientLight. Studio and void are floorless. On Earth use ground (default), grass or sand for land, sky for no floor, water for reflections. timeOfDay uses decimal hours and pauses playback unless dayCycle is true. lightStrength controls directional lighting and shadows. waterLevel only affects water. Omitted surface and lighting settings persist."
                 properties = ["environment": ["type": "string", "enum": GaussianEnvironment.World.allCases.map(\.rawValue)],
                               "surface": ["type": "string", "enum": FLiToStudio.Surface.allCases.map(\.name) + ["none"]],
                               "starDensity": ["type": "number", "minimum": 0, "maximum": 1],
@@ -40,7 +57,7 @@ extension StudioMCPServer {
                               "timeOfDay": ["type": "number", "minimum": 0, "exclusiveMaximum": 24],
                               "dayCycle": ["type": "boolean"]]
             case .orbitGaussianCamera:
-                description = "FLiTo only. Set absolute camera yaw and pitch in degrees and zoom multiplier. Optional skybox toggles the environment. Use setGaussianEnvironment to choose a surface. timeOfDay sets a decimal hour and pauses cycling unless dayCycle is true. Z is up."
+                description = "FLiTo or combined. Set absolute camera yaw and pitch in degrees and zoom multiplier. Optional skybox toggles the environment. Use setGaussianEnvironment to choose a surface. timeOfDay sets a decimal hour and pauses cycling unless dayCycle is true. Z is up."
                 properties = ["skybox": ["type": "boolean"],
                               "timeOfDay": ["type": "number", "minimum": 0, "exclusiveMaximum": 24],
                               "dayCycle": ["type": "boolean"],
@@ -70,6 +87,52 @@ extension StudioMCPServer {
             case .getExportStatus:
                 description = "Get export status and local output path when complete."
                 properties = ["jobId": id]
+            case .applyAnimation:
+                description = "Replace the Metal viewport clip and start unless Reduce Motion is enabled. Gaussian tracks use relative XYZ translation, unit wxyz rotation, [uniform scale], or [afterburner intensity] after setAfterburners. Times in seconds. Camera keys use [yaw degrees,pitch degrees,zoom]. Parents link child and parent Gaussian IDs."
+                let key: JSON = ["type": "object", "required": ["time","value"], "additionalProperties": false,
+                    "properties": ["time": ["type": "number", "minimum": 0, "maximum": 120],
+                                   "value": ["type": "array", "items": ["type":"number"], "minItems": 1, "maxItems": 4]]]
+                let track: JSON = ["type": "object", "required": ["entityId","type","keyframes"], "additionalProperties": false,
+                    "properties": ["entityId": id, "type": ["type":"string","enum":StudioAnimation.Channel.allCases.map(\.rawValue)],
+                        "preset": ["type":"string","enum":["afterburner"]], "easing": ["type":"string","enum":["linear","easeInOut"]],
+                        "keyframes": ["type":"array","items":key,"minItems":1,"maxItems":64]]]
+                properties = ["name":["type":"string","maxLength":128], "duration":["type":"number","exclusiveMinimum":0,"maximum":120],
+                              "loop":["type":"boolean"], "tracks":["type":"array","items":track,"minItems":0,"maxItems":1024]]
+                let link: JSON = ["type":"object","required":["child","parent"],"additionalProperties":false,
+                                  "properties":["child":id,"parent":id]]
+                properties["parents"] = ["type":"array","items":link,"maxItems":255]
+                properties["camera"] = ["type":"array","items":key,"minItems":1,"maxItems":64]
+            case .listAnimations: description = "Read the current clip, track bindings and playback status."
+            case .playAnimation: description = "Resume the current clip or replay a finished clip."
+            case .pauseAnimation: description = "Freeze the clip at its current time."
+            case .removeAnimation: description = "Clear playback and restore the base placements."
+            case .seekAnimation:
+                description = "Seek to seconds within the clip and pause."
+                properties = ["time":["type":"number","minimum":0,"maximum":120]]
+            case .setPlaybackSpeed:
+                description = "Change the clip playback multiplier."
+                properties = ["speed":["type":"number","minimum":0.1,"maximum":4]]
+            case .setSceneEffects:
+                description = "Patch Metal weather strengths (0–1). Replace emitters with local origins, world velocity, RGB 0–1, lifetime seconds, size, spread and rate per second. Empty array clears emitters."
+                let unit: JSON = ["type":"number","minimum":0,"maximum":1]
+                for field in ["haze","fog","clouds","rain","snow","lightning"] { properties[field] = unit }
+                let fields: JSON = ["kind":["type":"string","enum":["contrail","particles"]],"entityId":id,
+                    "origin":vector,"velocity":vector,"color":["type":"array","minItems":3,"maxItems":3,"items":unit],
+                    "lifetime":["type":"number","minimum":0.1,"maximum":5],
+                    "size":["type":"number","minimum":0.001,"maximum":2],
+                    "spread":["type":"number","minimum":0,"maximum":2],
+                    "rate":["type":"integer","minimum":1,"maximum":256]]
+                let emitter: JSON = ["type":"object","properties":fields,"required":fields.keys.sorted(),"additionalProperties":false]
+                properties["emitters"] = ["type":"array","items":emitter,"maxItems":16]
+            case .setAfterburners:
+                description = "Attach animated exhaust to a Gaussian object. Supply local nozzle points and a local exhaust vector. Empty nozzles clears the effect."
+                properties = ["id": id, "nozzles": ["type": "array", "items": vector, "maxItems": 4], "plume": vector]
+            case .startEntityEdit:
+                description = "Queue one Gaussian duplicate or removal. Poll getEditStatus before another edit."
+                properties = ["id": id, "operation": ["type":"string", "enum":["duplicateEntity","removeEntity"]]]
+            case .getEditStatus:
+                description = "Read the latest Gaussian edit job in this session."
+                properties = ["jobId": id]
             case .scaleEntity:
                 description = "Set absolute uniform viewport scale for an unpinned model."
                 properties = ["id": id, "scale": ["type": "number", "minimum": 0.01, "maximum": 100]]
@@ -77,8 +140,8 @@ extension StudioMCPServer {
                 description = self == .removeEntity ? "Remove from viewport only. History is retained." : "Clone an unpinned viewport model in place. Move the returned ID with placeEntity."
                 properties = ["id": id]
             case .createScene: description = "Request a fresh scene in this window. User must approve clearing history, pins and models. Poll getScene.newSceneStatus for created, cancelled or failed."
-            case .getScene: description = "Read the current viewport. Meshes use Y up. FLiTo reports Z-up entities, splat count, readiness and orbit camera."
-            case .getSceneSize: description = "Bounds of visible meshes or FLiTo splat centers."
+            case .getScene: description = "Read the current viewport. SceneKit uses Y up. FLiTo and combined report Z-up entities, splat count, readiness and orbit camera."
+            case .getSceneSize: description = "Bounds of visible meshes and splat centers in the active viewport."
             case .moveCamera:
                 description = "Aim from eye at target, both world [x,y,z]. Returns actual camera after rig limits."
                 properties = ["eye": vector, "target": vector]
@@ -94,8 +157,25 @@ extension StudioMCPServer {
             return (description, properties)
         }
 
+        static var settingSchema: JSON {
+            func integer(_ low: Int, _ high: Int) -> JSON {
+                ["type": "integer", "minimum": low, "maximum": high]
+            }
+            return [
+                "removeBackground": ["type": "boolean"], "usesGPU": ["type": "boolean"],
+                "gridSize": integer(32, 512), "steps": integer(4, 256), "seed": integer(0, Int(Int32.max)),
+                "guidanceScale": ["type": "number", "minimum": 1, "maximum": 30],
+                "imageSide": ["type": "integer", "enum": [256, 384, 512]],
+                "queryBatchSize": ["type": "integer", "enum": [512, 1024, 2048, 4096, 8192, 16384]],
+                "foregroundPercent": integer(50, 100), "backgroundPercent": integer(0, 100),
+                "threshold": integer(1, 50)
+            ]
+        }
+
         var requiredKeys: Set<String> {
-            if self == .setGaussianEnvironment { return [] }
+            if self == .applyAnimation { return ["name","duration","loop","tracks"] }
+            if self == .setSceneEffects { return [] }
+            if self == .setGaussianEnvironment || self == .setGenerationSettings { return [] }
             if self == .orbitGaussianCamera { return ["yaw", "pitch", "zoom"] }
             return self == .generateFromImage ? ["model", "imageBase64"] : Set(specification.properties.keys)
         }
@@ -138,7 +218,13 @@ extension StudioMCPServer {
                                     "capabilities": ["tools": JSON()],
                                     "serverInfo": ["name": "Mesquette", "version": "0.4.0"]])
         case "ping": return reply("result", [:])
-        case "tools/list": return reply("result", ["tools": Tool.allCases.map(\.definition)])
+        case "tools/list":
+            var tools = Tool.allCases
+            #if !HYBRID_ANIMATION
+            tools.removeAll { [.applyAnimation, .listAnimations, .playAnimation, .pauseAnimation, .seekAnimation,
+                               .setPlaybackSpeed, .removeAnimation].contains($0) }
+            #endif
+            return reply("result", ["tools": tools.map(\.definition)])
         case "tools/call":
             guard let name = params["name"] as? String, let tool = Tool(rawValue: name),
                   let args = (params["arguments"] ?? JSON()) as? JSON,
@@ -173,10 +259,10 @@ extension StudioMCPServer {
     }
 
     private func inspectGaussianScene() async throws -> [JSON] {
-        guard allowScreenshots, !capturingSplats, let studio = splats, studio.isSelected,
-              !studio.busy, let renderer = studio.renderer, let canvas = studio.canvas,
+        guard allowScreenshots, !capturingSplats, let studio = splats, studio.usesMetal,
+              !studio.busy, let renderer = studio.activeRenderer, let canvas = studio.canvas,
               canvas.renderer === renderer else {
-            throw Failure("Enable screenshots and wait for a ready FLiTo scene")
+            throw Failure("Enable screenshots and wait for a ready Metal scene")
         }
         capturingSplats = true
         defer { capturingSplats = false }
@@ -187,8 +273,8 @@ extension StudioMCPServer {
         for (name, yaw, pitch) in angles {
             try Task.checkCancellation()
             let png = try await canvas.screenshot(angle: (yaw, pitch), hour: hour)
-            guard allowScreenshots, studio.isSelected, studio.renderer === renderer,
-                  studio.canvas === canvas, canvas.renderer === renderer else {
+            guard allowScreenshots, studio.usesMetal, studio.activeRenderer === renderer,
+                  studio.canvas === canvas, canvas.combinedView == studio.combinedView, canvas.renderer === renderer else {
                 throw Failure("Viewport or permission changed")
             }
             content.append(["type": "text", "text": "\(name) · yaw \(yaw)°, pitch \(pitch)°, Z up"])
@@ -218,6 +304,42 @@ extension StudioMCPServer {
             }
             return try text(initial)
         }
+        func effectsJSON() throws -> JSON {
+            let data = try JSONEncoder().encode(studio.effects)
+            guard let fields = try JSONSerialization.jsonObject(with: data) as? JSON else {
+                throw Failure("Cannot encode scene effects")
+            }
+            return fields
+        }
+        if tool == .setSceneEffects {
+            guard !studio.busy, !capturingSplats else { throw Failure("Wait for an idle viewport") }
+            let fields = try effectsJSON().merging(args) { _, new in new }
+            let fx = try JSONDecoder().decode(SceneEffects.self, from: JSONSerialization.data(withJSONObject: fields))
+            try fx.validate(ids: Set(studio.result?.objects.map(\.id) ?? []))
+            studio.effects = fx
+            studio.canvas?.needsDisplay = true
+            return try text(effectsJSON())
+        }
+        if tool == .setAfterburners {
+            guard !studio.busy, !capturingSplats, let raw = args["id"] as? String, let id = UUID(uuidString: raw),
+                  let index = studio.result?.objects.firstIndex(where: { $0.id == id }),
+                  let points = args["nozzles"] as? [Any], points.count <= 4 else {
+                throw Failure("Expected an idle Gaussian object and up to four nozzles")
+            }
+            func local(_ value: Any?) throws -> SIMD3<Float> {
+                guard let values = value as? [Any], values.count == 3 else { throw Failure("Expected [x,y,z]") }
+                let v = values.compactMap { number($0) }
+                guard v.count == 3, v.allSatisfy({ abs($0) <= 100 }) else { throw Failure("Invalid exhaust vector") }
+                return SIMD3(v[0], v[1], v[2])
+            }
+            let plume = try local(args["plume"])
+            let nozzles = try points.map { try local($0) }
+            guard nozzles.isEmpty || simd_length(plume) > 0 else { throw Failure("Expected nonzero plume") }
+            studio.result?.objects[index].nozzles = nozzles
+            studio.result?.objects[index].plume = plume
+            studio.canvas?.needsDisplay = true
+            return try text(["id": raw, "nozzles": nozzles.map(xyz), "plume": xyz(plume)])
+        }
         if tool == .placeEntity || tool == .scaleEntity || tool == .removeEntity || tool == .duplicateEntity {
             guard let raw = args["id"] as? String, let id = UUID(uuidString: raw),
                   !studio.busy, var scene = studio.result,
@@ -239,15 +361,33 @@ extension StudioMCPServer {
                 object.scale = scale
                 scene.objects[index] = object
             case .duplicateEntity:
-                object = .init(id: UUID(), source: object.source, position: object.position, scale: object.scale)
+                object = .init(id: UUID(), source: object.source, position: object.position, scale: object.scale,
+                               nozzles: object.nozzles, plume: object.plume, localBounds: object.localBounds)
                 scene.objects.append(object)
             default:
                 scene.objects.remove(at: index)
             }
-            if scene.objects.isEmpty { studio.clearPreview() }
-            else { try await studio.arrange(scene) }
+            #if HYBRID_ANIMATION
+            if tool == .placeEntity || tool == .scaleEntity {
+                studio.result = scene
+                studio.canvas?.needsDisplay = true
+                return try text(["kind": "gaussian", "id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale])
+            }
+            #endif
+            if args["operation"] != nil {
+                let job = UUID()
+                let status: JSON = ["jobId": job.uuidString, "status":"running", "id":object.id.uuidString]
+                let task = try studio.beginEdit(scene) { [weak self] error in
+                    guard let self, editJob?.id == job else { return }
+                    editJob?.status["status"] = error == nil ? "completed" : "failed"
+                    if let error { editJob?.status["error"] = error }
+                }
+                editJob = (job, status, task)
+                return try text(status)
+            }
+            try await studio.arrange(scene)
             if tool == .removeEntity { return try text(["removed": object.id.uuidString]) }
-            return try text(["id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale])
+            return try text(["kind": "gaussian", "id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale])
         }
         func environment() -> JSON {
             let env = studio.environment
@@ -329,12 +469,25 @@ extension StudioMCPServer {
             return try text(environment())
         }
         if tool == .getScene {
-            var state: JSON = ["viewport": "flito", "up": "Z", "busy": studio.busy,
-                               "ready": studio.renderer != nil, "splatCount": studio.result?.count ?? 0]
-            state["entities"] = studio.result?.objects.map { object -> JSON in
-                ["id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale,
-                 "splatCount": object.source.count]
+            let ready = studio.activeRenderer != nil && studio.canvas?.renderer === studio.activeRenderer
+                && studio.canvas?.combinedView == studio.combinedView
+            var state: JSON = ["viewport": studio.combinedView ? "combined" : "flito", "up": "Z", "busy": studio.busy,
+                               "ready": ready, "splatCount": studio.result?.count ?? 0]
+            var entities = studio.result?.objects.map { object -> JSON in
+                ["kind": "gaussian", "id": object.id.uuidString, "position": xyz(object.position), "scale": object.scale,
+                 "splatCount": object.source.count, "nozzles": object.nozzles.map(xyz), "plume": xyz(object.plume)]
             } ?? []
+            if studio.combinedView {
+                let pinned = coordinator?.pending.map { owner in
+                    Set(owner.pins.compactMap(\.recordID)).union(owner.records.filter { $0.pinID != nil }.map(\.id))
+                } ?? []
+                for mesh in studio.visibleMeshes {
+                    entities.append(["id": mesh.id.uuidString, "kind": "mesh", "position": xyz(mesh.anchor),
+                                     "scale": mesh.scale, "pinned": pinned.contains(mesh.id)])
+                }
+            }
+            state["entities"] = entities
+            state["effects"] = try effectsJSON()
             state.merge(environment()) { _, value in value }
             state["camera"] = studio.canvas?.camera
             return try text(state)
@@ -359,13 +512,15 @@ extension StudioMCPServer {
             }
             return try text(initial)
         }
-        guard let renderer = studio.renderer, let canvas = studio.canvas, canvas.renderer === renderer else {
-            throw Failure("Generate a Gaussian preview first")
+        guard let renderer = studio.activeRenderer, let canvas = studio.canvas, canvas.renderer === renderer else {
+            throw Failure("Wait for the combined viewport or generate a Gaussian preview first")
         }
         switch tool {
         case .getSceneSize:
-            return try text(["min": xyz(renderer.minimum), "max": xyz(renderer.maximum),
-                             "size": xyz(renderer.maximum - renderer.minimum)])
+            let meshes = studio.visibleMeshes
+            if meshes.isEmpty && studio.result == nil { return try text(["empty": true]) }
+            let (low, high) = studio.framing(renderer, meshes)
+            return try text(["min": xyz(low), "max": xyz(high), "size": xyz(high - low)])
         case .orbitGaussianCamera:
             guard let yaw = number(args["yaw"]), abs(yaw) <= 360,
                   let pitch = number(args["pitch"]), abs(pitch) <= 88.8,
@@ -383,8 +538,8 @@ extension StudioMCPServer {
             capturingSplats = true
             defer { capturingSplats = false }
             let png = try await canvas.screenshot()
-            guard allowScreenshots, studio.isSelected, studio.renderer === renderer,
-                  studio.canvas === canvas, canvas.renderer === renderer else {
+            guard allowScreenshots, studio.usesMetal, studio.activeRenderer === renderer,
+                  studio.canvas === canvas, canvas.combinedView == studio.combinedView, canvas.renderer === renderer else {
                 throw Failure("Viewport or permission changed")
             }
             return ["type": "image", "mimeType": "image/png", "data": png]
@@ -392,7 +547,170 @@ extension StudioMCPServer {
         }
     }
 
+    private func studioControl(_ tool: Tool, _ args: JSON) throws -> JSON {
+        guard let studio = splats else { throw Failure("Studio unavailable") }
+        let metal = studio.usesMetal
+        let viewport = studio.combinedView ? "combined" : (metal ? "flito" : "sceneKit")
+        if tool == .getRendererStats {
+            let probe = metal ? metalProbe : meshProbe
+            let counts = !metal || studio.combinedView ? coordinator?.visibleMeshStats() : nil
+            let result = metal ? studio.result : nil
+            let stats: JSON = ["viewport": viewport, "meshCount": counts?.entities ?? 0,
+                               "triangleCount": counts?.triangles ?? 0, "splatCount": result?.count ?? 0,
+                               "gaussianObjectCount": result?.objects.count ?? 0,
+                               "fps": probe?.sampleFPS() as Any? ?? NSNull(),
+                               "memoryBytes": ProcessMemoryReader.currentFootprintBytes() as Any? ?? NSNull()]
+            return try text(stats)
+        }
+
+        guard let model = appModel else { throw Failure("Generation unavailable") }
+        let active: MLX3DBackend = studio.isSelected ? .flito : model.generationModel
+        func settings(_ backend: MLX3DBackend) -> JSON {
+            switch backend {
+            case .flito: return ["removeBackground": studio.cutout]
+            case .shapE:
+                return ["steps": model.numInferenceSteps, "guidanceScale": model.guidanceScale,
+                        "gridSize": model.gridSize, "queryBatchSize": model.queryBatchSize,
+                        "seed": model.seed, "usesGPU": model.usesGPU, "removeBackground": model.removeImageBackground]
+            case .tripoSR:
+                let t = model.tripoSettings
+                return ["gridSize": t.gridSize, "queryBatchSize": t.queryBatchSize, "usesGPU": t.usesGPU,
+                        "imageSide": t.imageSide, "foregroundPercent": t.foregroundPercent,
+                        "backgroundPercent": t.backgroundPercent, "threshold": t.threshold]
+            }
+        }
+        let busy = requestingScene || capturingSplats || studio.busy || model.isDirectorBusy ||
+            model.isProcessingImage || viewModel?.generationTask != nil || coordinator?.isManipulatingScene == true
+        if tool == .getRendererCapabilities {
+            let permissions = ["text": allowGeneration, "image": allowImageGeneration,
+                               "screenshots": allowScreenshots, "export": allowExport]
+            let models = ["shapE", "tripoSR"] + (FLiToStudio.isAvailable ? ["flito"] : [])
+            return try text(["models": models, "model": active.rawValue, "settings": settings(active),
+                             "permissions": permissions, "busy": busy, "viewport": viewport,
+                             "up": metal ? "Z" : "Y", "combinedView": studio.combinedView,
+                             "cameraTools": [metal ? "orbitGaussianCamera" : "moveCamera", "frameScene"],
+                             "environments": GaussianEnvironment.World.allCases.map(\.rawValue)])
+        }
+        guard !busy else { throw Failure("Wait for the studio to become idle") }
+        let target: MLX3DBackend
+        if tool == .selectGenerationModel {
+            guard let raw = args["model"] as? String, let backend = MLX3DBackend(rawValue: raw),
+                  backend != .flito || FLiToStudio.isAvailable else { throw Failure("Unsupported model") }
+            target = backend
+        } else { target = active }
+        guard allowImageGeneration || (target == .shapE && allowGeneration && args["removeBackground"] == nil)
+        else { throw Failure("Enable the corresponding generation permission locally") }
+
+        if tool == .selectGenerationModel {
+            studio.select(target, appModel: model)
+        } else {
+            try patchSettings(args, current: settings(target), backend: target, model: model, studio: studio)
+        }
+        return try text(["model": target.rawValue, "settings": settings(target)])
+    }
+
+    private func patchSettings(_ args: JSON, current: JSON, backend: MLX3DBackend,
+                               model: AppModel, studio: FLiToStudio) throws {
+        guard !args.isEmpty else { throw Failure("Supply at least one setting") }
+        let schema = Tool.settingSchema
+        // Validate every field against the advertised schema before writing any observable state.
+        for (key, raw) in args {
+            guard current[key] != nil, let field = schema[key] as? JSON, let n = raw as? NSNumber else {
+                throw Failure("Unsupported setting or value: \(key)")
+            }
+            let invalid = Failure("Invalid value for \(key)")
+            if field["type"] as? String == "boolean" {
+                guard CFGetTypeID(n) == CFBooleanGetTypeID() else { throw invalid }
+                continue
+            }
+            guard number(n) != nil else { throw invalid }
+            if field["type"] as? String == "integer", n as? Int == nil { throw invalid }
+            if let options = field["enum"] as? [Int], !options.contains(n.intValue) { throw invalid }
+            if let low = field["minimum"] as? Int, let high = field["maximum"] as? Int,
+               !(Double(low)...Double(high)).contains(n.doubleValue) { throw invalid }
+        }
+        switch backend {
+        case .flito:
+            if let value = args["removeBackground"] as? Bool { studio.cutout = value }
+        case .shapE:
+            if let value = args["steps"] as? Int { model.numInferenceSteps = value }
+            if let value = args["seed"] as? Int { model.seed = value }
+            if let value = args["guidanceScale"] as? Double { model.guidanceScale = value }
+            if let value = args["gridSize"] as? Int { model.gridSize = value }
+            if let value = args["queryBatchSize"] as? Int { model.queryBatchSize = value }
+            if let value = args["usesGPU"] as? Bool { model.usesGPU = value }
+            if let value = args["removeBackground"] as? Bool { model.removeImageBackground = value }
+        case .tripoSR:
+            var t = model.tripoSettings
+            if let value = args["gridSize"] as? Int { t.gridSize = value }
+            if let value = args["queryBatchSize"] as? Int { t.queryBatchSize = value }
+            if let value = args["usesGPU"] as? Bool { t.usesGPU = value }
+            if let value = args["imageSide"] as? Int { t.imageSide = value }
+            if let value = args["foregroundPercent"] as? Int { t.foregroundPercent = value }
+            if let value = args["backgroundPercent"] as? Int { t.backgroundPercent = value }
+            if let value = args["threshold"] as? Int { t.threshold = value }
+            model.tripoSettings = t
+        }
+    }
+
+    private func animationControl(_ tool: Tool, _ args: JSON) throws -> JSON {
+        guard let studio = splats, studio.usesMetal else { throw Failure("Select FLiTo or combined view") }
+        guard tool == .listAnimations || (!studio.busy && !capturingSplats && !requestingScene) else {
+            throw Failure("Wait for an idle Metal viewport")
+        }
+        let now = CACurrentMediaTime()
+        switch tool {
+        case .applyAnimation:
+            let scene = studio.result ?? SplatPreview(objects: [])
+            var clip = try StudioAnimation(data: JSONSerialization.data(withJSONObject: args), scene: scene)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { clip.play(at: now) }
+            studio.animation = clip
+        case .removeAnimation: studio.animation = nil
+        case .listAnimations: break
+        default:
+            guard var animation = studio.animation else { throw Failure("No animation loaded") }
+            switch tool {
+            case .playAnimation:
+                guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { throw Failure("Reduce Motion enabled. Use seekAnimation.") }
+                animation.play(at: now)
+            case .pauseAnimation: animation.pause(at: now)
+            case .seekAnimation:
+                guard number(args["time"]) != nil, let t = args["time"] as? Double,
+                      (0...animation.clip.duration).contains(t) else { throw Failure("Invalid clip time") }
+                animation.pause(at: now)
+                animation.seek(t, at: now)
+            case .setPlaybackSpeed:
+                guard let speed = number(args["speed"]), (0.1...4).contains(speed) else { throw Failure("Expected speed 0.1…4") }
+                animation.setSpeed(Double(speed), at: now)
+            default: throw Failure("Unknown animation control")
+            }
+            studio.animation = animation
+        }
+        if tool != .listAnimations {
+            studio.canvas?.animateTracks = studio.animation?.playing == true
+            studio.canvas?.needsDisplay = true
+        }
+        guard let a = studio.animation else { return try text(["animations": []]) }
+        let tracks = a.clip.tracks.map { ["entityId": $0.entityId.uuidString, "type": $0.type.rawValue] }
+        let camera: [JSON] = (a.clip.camera ?? []).map { ["time": $0.time, "value": $0.value] }
+        let parents = (a.clip.parents ?? []).map { ["child": $0.child.uuidString, "parent": $0.parent.uuidString] }
+        let info: JSON = ["camera": camera, "parents": parents, "name": a.clip.name, "duration": a.clip.duration, "loop": a.clip.loop,
+                          "time": a.time(at: now), "playing": a.playing, "speed": a.speed, "tracks": tracks]
+        return try text(["animations": [info]])
+    }
+
     private func execute(_ tool: Tool, _ args: JSON) async throws -> JSON {
+        switch tool {
+        case .applyAnimation, .listAnimations, .playAnimation, .pauseAnimation, .seekAnimation, .setPlaybackSpeed, .removeAnimation:
+            #if HYBRID_ANIMATION
+            return try animationControl(tool, args)
+            #else
+            throw Failure("Animation requires the HybridMetal range API in Mesquette-Dev")
+            #endif
+        case .getRendererStats, .getRendererCapabilities, .selectGenerationModel, .setGenerationSettings:
+            return try studioControl(tool, args)
+        default: break
+        }
         if tool == .getGenerationStatus || tool == .cancelGeneration,
            let raw = args["jobId"] as? String, let id = UUID(uuidString: raw), let status = splatJobs[id] {
             guard allowImageGeneration else { throw Failure("Image permission disabled") }
@@ -408,11 +726,51 @@ extension StudioMCPServer {
             if requestingScene && tool == .cancelGeneration { throw Failure("Awaiting New Scene confirmation or save") }
             return try text(generation(tool, args))
         }
-        if tool == .getExportStatus { return try text(export(tool, args, [:])) }
-        if let studio = splats, studio.isSelected {
-            return try await gaussianTool(tool, args, studio)
+        if tool == .getEditStatus {
+            guard let raw = args["jobId"] as? String, let editJob, UUID(uuidString: raw) == editJob.id else {
+                throw Failure("Unknown or expired edit job")
+            }
+            return try text(editJob.status)
         }
-        guard tool != .setGaussianEnvironment, tool != .orbitGaussianCamera, tool != .exportGaussianPLY else { throw Failure("Select FLiTo first") }
+        if tool == .startEntityEdit {
+            guard let studio = splats, studio.usesMetal, !capturingSplats,
+                  let raw = args["operation"] as? String, let operation = Tool(rawValue: raw),
+                  operation == .duplicateEntity || operation == .removeEntity else {
+                throw Failure("Expected duplicateEntity or removeEntity in a Metal viewport")
+            }
+            return try await gaussianTool(operation, args, studio)
+        }
+        if tool == .getExportStatus { return try text(export(tool, args, [:])) }
+        if tool == .setCombinedView {
+            guard let studio = splats, !requestingScene, !capturingSplats,
+                  coordinator?.isManipulatingScene != true,
+                  let enabled = args["enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID()
+            else { throw Failure("Expected boolean enabled and an available viewport") }
+            studio.combinedView = enabled.boolValue
+            return try text(["enabled": studio.combinedView])
+        }
+        let combined = splats?.combinedView == true
+        if let studio = splats, studio.usesMetal {
+            if !combined { return try await gaussianTool(tool, args, studio) }
+            switch tool {
+            case .getScene, .getSceneSize, .setSceneEffects, .setAfterburners, .setGaussianEnvironment, .orbitGaussianCamera,
+                 .takeScreenshot, .frameScene, .exportGaussianPLY:
+                return try await gaussianTool(tool, args, studio)
+            case .placeEntity, .scaleEntity, .removeEntity, .duplicateEntity:
+                if let raw = args["id"] as? String, let id = UUID(uuidString: raw),
+                   studio.result?.objects.contains(where: { $0.id == id }) == true {
+                    return try await gaussianTool(tool, args, studio)
+                }
+            case .generateFromImage where studio.isSelected:
+                return try await gaussianTool(tool, args, studio)
+            case .generateEntity, .generateBatch:
+                guard !studio.isSelected else { throw Failure("Select a mesh model first") }
+            case .createScene, .moveCamera, .rotateOnXEntity, .rotateOnYEntity:
+                throw Failure("Use SceneKit for this command. For Metal use orbitGaussianCamera.")
+            default: break
+            }
+        }
+        guard tool != .setSceneEffects, tool != .setAfterburners, tool != .setGaussianEnvironment, tool != .orbitGaussianCamera, tool != .exportGaussianPLY else { throw Failure("Select FLiTo first") }
         guard let c = coordinator, let view = c.scnView, let root = view.scene?.rootNode,
               let owner = c.pending else { throw Failure("Studio unavailable") }
         if requestingScene && ![Tool.getScene, .getSceneSize, .getExportStatus, .getGenerationStatus].contains(tool) {
@@ -441,7 +799,11 @@ extension StudioMCPServer {
         let boundIDs = Set(owner.pins.compactMap(\.recordID))
         let pinnedIDs = boundIDs.union(owner.records.filter { $0.pinID != nil }.map(\.id))
         func describe(_ id: UUID, _ node: SCNNode) -> JSON {
-            ["id": id.uuidString, "pinned": pinnedIDs.contains(id), "position": xyz(node.simdPosition),
+            if combined, let mesh = GaussianRenderer.Mesh(id: id, node: node) {
+                return ["id": id.uuidString, "kind": "mesh", "position": xyz(mesh.anchor),
+                        "scale": mesh.scale, "pinned": pinnedIDs.contains(id)]
+            }
+            return ["id": id.uuidString, "pinned": pinnedIDs.contains(id), "position": xyz(node.simdPosition),
              "scale": node.simdScale.x, "duplicate": c.directorCopies[id] != nil,
              "rotationDegrees": xyz(node.simdEulerAngles * (180 / Float.pi)), "bounds": bounds([node])]
         }
@@ -498,7 +860,7 @@ extension StudioMCPServer {
             return try text(describe(newID, copy))
         case .placeEntity:
             let position = try vector("position")
-            c.editFromDirector(node) { $0.simdPosition = position }
+            c.editFromDirector(node) { $0.simdPosition = combined ? SIMD3(position.y, position.z, position.x) : position }
         case .rotateOnXEntity, .rotateOnYEntity:
             guard let degrees = number(args["degrees"]), abs(degrees) <= 360 else { throw Failure("Invalid degrees") }
             let axis = tool == .rotateOnXEntity ? 0 : 1

@@ -138,6 +138,7 @@ struct Mac3DPreviewView: NSViewRepresentable {
     var mcp: StudioMCPServer?
     var suspended = false
     var showStats: Bool = false
+    var passiveStats = false
     var isGenerating: Bool = false
     var stats: ViewportStatsModel? = nil
 
@@ -175,7 +176,10 @@ struct Mac3DPreviewView: NSViewRepresentable {
             c.pending = nil
             return
         }
-        view.isHidden = false
+        let combined = mcp?.splats?.combinedView == true
+        view.isHidden = combined
+        if combined { c.cancelWalkInput() }
+        mcp?.splats?.meshCoordinator = c
         c.isLocked = isLocked
         c.isPinning = isPinning
         c.onDropPin = onDropPin
@@ -198,7 +202,7 @@ struct Mac3DPreviewView: NSViewRepresentable {
             studio.blockCameraDrag = isLocked || coordinator.draggedPinID != nil
         }
 
-        if showStats {
+        if showStats || passiveStats {
             if view.delegate !== stats?.probe { view.delegate = stats?.probe }
         } else if view.delegate === stats?.probe {
             view.delegate = nil
@@ -239,6 +243,7 @@ struct Mac3DPreviewView: NSViewRepresentable {
             return
         }
         coordinator.lastSceneSignature = signature
+        defer { coordinator.refreshCombinedView() }
         var addedNew = false
 
         for (i, record) in recordsWithMesh.enumerated() {

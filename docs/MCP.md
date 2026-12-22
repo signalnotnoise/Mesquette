@@ -1,6 +1,6 @@
 # Mesquette MCP reference
 
-Use the Mac studio as a local 3D workspace from an MCP client. Start with [connection setup](#connect), then try a [mesh or Gaussian scene](#scene-workflows). The [tool reference](#tool-reference) covers all 24 tools.
+Use the Mac studio as a local 3D workspace from an MCP client. Start with [connection setup](#connect), then try a [mesh or Gaussian scene](#scene-workflows). The [tool reference](#tool-reference) covers all 40 tools in the animation-enabled dev workspace (33 in the standalone project).
 
 ## Connect
 
@@ -42,8 +42,54 @@ Choose a host that supports HTTP MCP servers, bearer authentication and an Ollam
 All arguments are required unless marked optional. Use `{}` for no arguments. Unknown keys are rejected. IDs are UUID strings. Vectors are three finite numbers in `[x,y,z]` order, each from −100 to 100. Send JSON numbers and booleans directly.
 
 - **Mesh** means the SceneKit viewport with Shap-E or TripoSR. Y is up.
-- **Gaussian** means FLiTo in the Mac Debug research build. Z is up. Select FLiTo locally before submitting a Gaussian image. See [research restrictions](../README.md#gaussian-splats-on-mac) and the [model license](https://huggingface.co/apple/FLiTo/blob/main/LICENSE).
-- **Both** means the selected viewport determines the behavior. The server advertises the full list even when a viewport or permission is unavailable. Use `getScene` to identify the active viewport.
+- **Gaussian** means FLiTo in the Mac Debug research build. Z is up. Select FLiTo with `selectGenerationModel` or the picker before submitting a Gaussian image. See [research restrictions](../README.md#gaussian-splats-on-mac) and the [model license](https://huggingface.co/apple/FLiTo/blob/main/LICENSE).
+- **Both** includes combined mode. The selected viewport determines the behavior. The server advertises the full list even when a viewport or permission is unavailable. Use `getScene` to identify the active viewport.
+
+### Combined viewport
+
+Enable **Combined viewport** under Model or call `setCombinedView` with `{"enabled":true}`. The selected generator stays unchanged. Mesh-only scenes can use the same sky, lighting, ground, water, orbit and inspection controls as splats. Use `selectGenerationModel` or the picker to add a different kind of object. Generation, export and capture permissions still apply.
+
+Read `getScene` and wait for `ready` before capture. The `combined` viewport labels each entity with `kind` (`mesh` or `gaussian`). Use Z up for both, including `placeEntity`. A SceneKit position [x,y,z] appears as [z,x,y]. Bounds include visible triangles and splat centers. Use `orbitGaussianCamera` or `frameScene` for the shared camera. Placement, scaling, duplication and removal use entity IDs and respect pin locks. Disable combined mode and select a mesh model for pin editing, mesh rotation, `moveCamera` or `createScene`.
+
+Screenshots include both layers. Mesh exports remain mesh-only and `exportGaussianPLY` includes only splats.
+
+### Generator and renderer controls
+
+| Tool | View | Arguments | Result and requirements |
+|---|---|---|---|
+| `getRendererCapabilities` | Both | `{}` | Returns `models`, selected `model`, `settings`, `busy`, `permissions` (text, image, screenshots, export), `viewport`, `up`, `combinedView`, `cameraTools` and `environments`. Presets apply in Metal views. Model availability does not imply downloaded weights. |
+| `getRendererStats` | Both | `{}` | Returns `viewport`, `fps`, `memoryBytes`, `meshCount`, `triangleCount`, `gaussianObjectCount` and `splatCount`. Counts include visible instances. |
+| `selectGenerationModel` | Both | `model` string | Shap-E (`shapE`) requires Text or Image. TripoSR (`tripoSR`) and FLiTo (`flito`) require Image. Returns `model` and `settings`. |
+| `setGenerationSettings` | Both | One or more fields below | Same permissions as selection. Background removal always requires Image. Returns `model` and all resulting `settings`. |
+
+Read tools need only local MCP access. The viewport is `sceneKit`, `flito` or `combined`. Memory is the app’s physical footprint in bytes, including unified GPU allocations. Unavailable measurements are JSON `null`. FPS uses recent SceneKit render or Metal presentation timestamps, even with the HUD hidden. An idle viewport can have no recent FPS. Polling does not force rendering.
+
+Selection and settings follow the Mac picker and affect subsequent jobs. Both reject changes during generation, image processing, capture, a scene reset or active viewport gestures. They never start generation or grant permissions. Mesh selection persists across launches. Enable combined mode before switching to keep both layers visible. TripoSR and FLiTo accept images only. Keep the `generateFromImage.model` argument consistent with your selection. A settings patch is atomic. Unsupported fields, invalid values and empty patches fail.
+
+| Model | Settings |
+|---|---|
+| Both mesh models | Integer `gridSize` 32–512, integer `queryBatchSize` in 512, 1024, 2048, 4096, 8192 or 16384, boolean `usesGPU` |
+| Shap-E | Integer `steps` 4–256, number `guidanceScale` 1–30, integer `seed` 0–2147483647, boolean `removeBackground` for images |
+| TripoSR | Integer `imageSide` 256, 384 or 512, integer `foregroundPercent` 50–100, integer `backgroundPercent` 0–100, integer `threshold` 1–50 |
+| FLiTo | Boolean `removeBackground` only. Use true for opaque studio backgrounds and false for clean transparent cutouts. |
+
+Example calls for a mixed scene with Image permission and FLiTo available
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getRendererCapabilities","arguments":{}}}
+```
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"setCombinedView","arguments":{"enabled":true}}}
+```
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"selectGenerationModel","arguments":{"model":"flito"}}}
+```
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"setGenerationSettings","arguments":{"removeBackground":true}}}
+```
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"getRendererStats","arguments":{}}}
+```
 
 ### Scene and camera
 
@@ -53,11 +99,12 @@ All arguments are required unless marked optional. Use `{}` for no arguments. Un
 | `getSceneSize` | Both | `{}` | World vectors `min`, `max`, `size`. Empty mesh scenes return `{"empty":true}`. Gaussian bounds measure splat centers and require a preview. |
 | `createScene` | Mesh | `{}` | Requests local approval in a single idle studio. Returns `status`. Poll `getScene.newSceneStatus` as described below. |
 | `moveCamera` | Mesh | `eye`, `target` vectors | Unlock the camera first. Keep points at least 0.18 units apart. Returns the actual `eye`, `target`, `mode` after rig limits. |
-| `frameScene` | Both | `{}` | Fits visible meshes with camera unlocked. In Gaussian mode resets yaw and pitch to zero and zoom to 1. Returns `camera`. |
-| `setGaussianEnvironment` | Gaussian | All optional. `environment`, `surface`, `skybox`, `timeOfDay`, `dayCycle`, `lightStrength`, `waterLevel`, `starDensity`, `nebulaColor`, `planet`, `planetRadius`, `sunIntensity`, `ambientLight` | Returns the settings below. Works before generation and leaves the camera and objects in place. |
-| `orbitGaussianCamera` | Gaussian | `yaw` −360…360°, `pitch` −88.8…88.8°, `zoom` 0.3…6, optional booleans `skybox` and `dayCycle`, optional decimal `timeOfDay` (0 ≤ hour < 24) | Sets absolute orbit and returns `camera`. Read environment settings with `getScene`. |
+| `frameScene` | Both | `{}` | Fits visible meshes with camera unlocked. In Gaussian and combined modes resets yaw and pitch to zero and zoom to 1. Returns `camera`. |
+| `setCombinedView` | Both | `enabled` boolean | Show meshes and splats in one Z-up Metal viewport. Disable to return to the selected model’s native view. |
+| `setGaussianEnvironment` | Gaussian or combined | All optional. `environment`, `surface`, `skybox`, `timeOfDay`, `dayCycle`, `lightStrength`, `waterLevel`, `starDensity`, `nebulaColor`, `planet`, `planetRadius`, `sunIntensity`, `ambientLight` | Returns the settings below. Works before generation and leaves the camera and objects in place. |
+| `orbitGaussianCamera` | Gaussian or combined | `yaw` −360…360°, `pitch` −88.8…88.8°, `zoom` 0.3…6, optional booleans `skybox` and `dayCycle`, optional decimal `timeOfDay` (0 ≤ hour < 24) | Sets absolute orbit and returns `camera`. Read environment settings with `getScene`. |
 | `takeScreenshot` | Both | `{}` | Capture permission. One viewport PNG. Gaussian uses the current camera with a maximum edge of 1,600 pixels. |
-| `inspectGaussianScene` | Gaussian | `{}` | Capture permission and an idle preview. Four alternating label/PNG pairs at 768 × 768. Front (0°, 0°), right (90°, 0°), rear (180°, 0°), elevated (45°, 40°) in yaw/pitch order. Leaves the camera unchanged. |
+| `inspectGaussianScene` | Gaussian or combined | `{}` | Capture permission and an idle preview. Four alternating label/PNG pairs at 768 × 768. Front (0°, 0°), right (90°, 0°), rear (180°, 0°), elevated (45°, 40°) in yaw/pitch order. Leaves the camera unchanged. |
 
 ### Environment presets
 
@@ -105,14 +152,25 @@ Use IDs from the current scene. Mesh edits require an unpinned model and no acti
 
 | Tool | View | Arguments | Result |
 |---|---|---|---|
+| `setSceneEffects` | FLiTo or combined | Optional `haze`, `fog`, `clouds`, `rain`, `snow`, `lightning`, `emitters` | Patch weather levels from 0 to 1 and replace the emitter list. Read back via `getScene.effects`. |
+| `setAfterburners` | FLiTo or combined | `id`, `nozzles`, `plume` | Attach 0–4 local XYZ nozzle points and one nonzero exhaust vector (direction and length) to a Gaussian object. Send empty nozzles and a zero vector to clear. |
+| `applyAnimation` | Metal development build | `name`, `duration`, `loop`, `tracks`, optional `parents`, `camera` | Validate and replace the current clip atomically. Starts immediately unless Reduce Motion is enabled. |
+| `listAnimations` | Metal development build | `{}` | Read the active clip, targets, track types, cursor, speed and playback state. |
+| `playAnimation` | Metal development build | `{}` | Resume or restart a finished clip. Requires motion enabled. |
+| `pauseAnimation` | Metal development build | `{}` | Hold the current pose and exhaust phase. |
+| `seekAnimation` | Metal development build | `time` | Pause at an absolute second in the clip, endpoints included. |
+| `setPlaybackSpeed` | Metal development build | `speed` | Change rate from 0.1 to 4 without jumping. |
+| `removeAnimation` | Metal development build | `{}` | Restore stored placements and independent exhaust playback. |
 | `placeEntity` | Both | `id`, `position` vector | Sets absolute world position. Returns the edited object. |
 | `scaleEntity` | Both | `id`, `scale` 0.01…100 | Sets absolute uniform scale. Returns the edited object. |
 | `rotateOnXEntity` | Mesh | `id`, `degrees` −360…360 | Sets the absolute display X Euler angle. Returns the edited object. |
 | `rotateOnYEntity` | Mesh | `id`, `degrees` −360…360 | Sets the absolute display Y Euler angle. Returns the edited object. |
+| `startEntityEdit` | FLiTo or combined | `id`, `operation` | Queue `duplicateEntity` or `removeEntity` for a Gaussian object. Returns `jobId`, `status` and the affected ID. |
+| `getEditStatus` | Both | `jobId` | Latest edit in this session only. Wait for `completed` before using the new ID. On `failed`, inspect `error`. |
 | `duplicateEntity` | Both | `id` | Returns a copy with a new ID at the same transform. Move the copy to see it separately. |
 | `removeEntity` | Both | `id` | Returns `removed` with the ID. Mesh history survives. Removing the last Gaussian object clears the preview. |
 
-Object responses include `id`, `position` and `scale`. Mesh descriptions also include `pinned`, `duplicate`, `rotationDegrees` and `bounds`. Gaussian entries in `getScene` include per-object `splatCount`. Gaussian rotation is camera-only.
+Object responses include `id`, `position` and `scale`. Combined mesh descriptions include `kind` and `pinned`. SceneKit descriptions also include `pinned`, `duplicate`, `rotationDegrees` and `bounds`. Gaussian entries in `getScene` include per-object `splatCount`. Gaussian rotation is camera-only.
 
 ### Generation
 
@@ -136,7 +194,7 @@ All four calls require Export permission. Use one export at a time. The client c
 |---|---|---|---|
 | `exportEntity` | Mesh | `id`, `format` string `usdz` or `obj` | Starts an export of one visible transformed model. |
 | `exportScene` | Mesh | `format` string `usdz` or `obj` | Flattens all visible models and copies in world space, excluding studio fixtures. |
-| `exportGaussianPLY` | Gaussian | `{}` | Starts a binary PLY export of the idle combined scene with world transforms and splat attributes. Sky and water are rendering effects. |
+| `exportGaussianPLY` | Gaussian or combined | `{}` | Starts a binary PLY export of the idle combined scene with world transforms and splat attributes. Sky and water are rendering effects. |
 | `getExportStatus` | Both | `jobId` | Returns `running`, `completed` with `path`, or `failed` with `error`. OBJ also returns `materialPath`. |
 
 Export submissions return `jobId` and `status: "running"`. Files stay on the Mac. USDZ includes baked color when available. OBJ uses an average material. Keep its MTL alongside it.
@@ -240,3 +298,64 @@ The four inspection views keep the chosen camera intact. If the client cannot in
 - [Tool definitions, argument dispatch and result fields](../Mesquette/macOS/StudioMCPTools.swift)
 - [Transport, token handling and permissions](../Mesquette/macOS/StudioMCPServer.swift)
 - [Mesh and transport tests](../MesquetteTests/StudioMCPTests.swift) and [Gaussian tests](../MesquetteTests/FLiToStudioTests.swift)
+
+### Weather and particle emitters
+
+Use the Mac Atmosphere and weather sliders or send `setSceneEffects` with the following arguments. Weather works independently of the sky preset. Omitted fields keep their values. Send zeros and `"emitters":[]` to reset all fields.
+
+```json
+{
+  "haze":0.25, "fog":0.1, "clouds":0.65, "rain":0.15, "snow":0, "lightning":0.3,
+  "emitters":[{"kind":"contrail","entityId":"<jet UUID>","origin":[0,-0.1,0],
+    "velocity":[0,-0.05,0],"color":[0.9,0.95,1],"lifetime":3,"size":0.02,"spread":0.015,"rate":80}]
+}
+```
+
+- Up to 16 Gaussian emitters. Choose expanding `contrail` or shrinking `particles`. Each needs a local origin and world velocity (XYZ components ±100), RGB 0–1, lifetime 0.1–5 seconds, local size 0.001–2, spread 0–2 world units per second, and integer rate 1–256 per second. Removing the entity removes its emitters.
+- Metal composites horizon haze, ray-marched cloud and fog layers, precipitation and particles after geometry. Clouds and fog render at half width and height and use bilinear upsampling. Haze, lightning and particles retain full resolution. These overlays can cover nearer objects because the overlay has no scene depth. Lightning peaks at 3 seconds every 8 seconds. Reduce Motion suppresses flashes and automatic motion.
+- A clip drives weather, nozzle history, and water time. Disable the separate day cycle for repeatable lighting. Without a clip the effects run on viewport time.
+
+### Animated exhaust
+
+Use `setAfterburners` once per Gaussian aircraft. For example, these local Z-up points fit the blue jet reconstruction. Calibrate other models with `inspectGaussianScene`.
+
+```json
+{"id":"<aircraft UUID>","nozzles":[[-0.345,0.644,0.31],[-0.491,0.449,0.415]],"plume":[-0.42,0.57,0.4]}
+```
+
+Coordinates are relative to the original object and scale with it. Copies inherit the effect. Read the settings with `getScene`. The emissive overlay appears in viewport captures and can shine through foreground objects. It does not change bounds, reflections or PLY data. Reduce Motion and active FLiTo generation hold it still.
+
+### Gaussian timeline
+
+Check `tools/list` for `applyAnimation`. These seven controls require the local HybridMetal range API. The published 0.1.0 renderer still supports independent exhaust. Select FLiTo or combined view, read Gaussian IDs with `getScene`, and configure local nozzles with `setAfterburners` before adding an effect track. Use the same ID on multiple channels, or add tracks for different aircraft in a single call.
+
+Example arguments for `applyAnimation` follow. Replace both placeholders with Gaussian IDs or omit `parents` for one aircraft.
+
+```json
+{
+  "name": "Formation pass",
+  "camera":[{"time":0,"value":[0,12,1]},{"time":8,"value":[360,12,1]}],
+  "parents":[{"child":"<wing UUID>","parent":"<jet UUID>"}],
+  "duration": 8,
+  "loop": true,
+  "tracks": [
+    {"entityId":"<jet UUID>", "type":"translation", "easing":"easeInOut",
+     "keyframes":[{"time":0,"value":[0,0,0]}, {"time":4,"value":[0.5,-0.6,0.25]}, {"time":8,"value":[0,0,0]}]},
+    {"entityId":"<jet UUID>", "type":"effect", "preset":"afterburner",
+     "keyframes":[{"time":0,"value":[0.3]}, {"time":4,"value":[1.5]}, {"time":8,"value":[0.3]}]}
+  ]
+}
+```
+
+- Camera keys use [unwrapped yaw degrees ±3600, pitch degrees ±88.8, zoom 0.3–6] with smooth easing between keys. Supply 1–64 keys. Camera-only clips accept `"tracks":[]`. The clip takes precedence over manual orbit until removed. Inspection shots still override the camera.
+- Formation children inherit parent displacement, rotation and scale around the original placement. Child offsets are relative to that moving frame. Nested groups are allowed with one parent per child and no cycles. Removing a referenced entity clears the clip.
+- One clip per studio, 128 UTF-8 bytes for the name, duration over zero through 120 seconds, 256 Gaussian targets, one track per channel per target. Up to 1 MB of serialized arguments. The existing 64 KiB HTTP limit still applies when image access is disabled.
+- Supply 1–64 keys per track in strictly increasing seconds within the clip. Endpoints hold outside the keyed interval. Choose `linear` (default) or `easeInOut`. Match endpoints for seamless looping.
+- `translation` uses relative world XYZ offsets (each −100…100), `rotation` uses unit quaternions [w,x,y,z] with shortest-path interpolation about the placement anchor, `scale` uses [positive uniform multiplier] from 0.01 to 100, and `effect` uses [intensity] from 0 to 2 with preset `afterburner`.
+- The orbit center and water level stay fixed. Leave room for motion. Mesh nodes, pins, generation history, base transforms in `getScene`, and PLY exports stay unchanged. Removing a targeted object clears the clip. A paused clip can be inspected with `takeScreenshot`. Water follows the clip clock. The sky day cycle remains independent.
+
+### Editing large Gaussian scenes
+
+Prefer `startEntityEdit` for copies and removals because both change GPU buffer sizes. Only one edit runs at a time. Poll `getEditStatus` until the job leaves `running`. A failed rebuild leaves the existing scene intact. Stopping MCP cancels pending background edits and clears their status. The request read deadline is 10 seconds and the connection lifetime is 120 seconds. Check `getScene` before retrying a disconnected synchronous edit.
+
+In the development workspace, `placeEntity` and `scaleEntity` reuse uploaded splats and update range transforms and framing. Animation offsets apply on top of these placements. PLY exports retain the base placements. Playback reuses stationary projection data and culls low-opacity subpixel splats. During stable-camera motion, quarter-resolution water reflections may trail objects by up to two frames while ripples update every frame. Paused frames and screenshot captures use full quality.

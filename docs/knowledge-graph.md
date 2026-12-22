@@ -3,11 +3,11 @@
 **For agents.** Read this before changing Director, pins, layout, Shap-E loading, or export.  
 **Product name:** Mesquette (`AppIdentity.name`). Xcode project/folder is `Mesquette`.  
 **Bundle id:** `com.visionarydevops.Mesquette`  
-**Generated:** 2026-12-19<br>
+**Generated:** 2026-12-22<br>
 **Machine copy:** [`knowledge-graph.json`](knowledge-graph.json)  
 **Keep in sync:** any Swift change in this repo must update this file and the JSON in the same turn. `scripts/check-knowledge-graph.sh` enforces it.
 
-This graph describes the **current working tree on `feature/mcp-director`**, including uncommitted Director/pin work.
+This graph describes the **current working tree on `feature/mesh-gaussian-parity`**, including uncommitted Director/pin work.
 
 ---
 
@@ -72,7 +72,7 @@ MesquetteTests/            unit tests (macOS + visionOS; run on macOS)
 (no Vendor/ — runtimes are remote SwiftPM packages: mlx-3d-runtime-swift, shap-e-mlx-swift, triposr-mlx-swift, flito-mlx-swift)
 ```
 
-The project resolves remote Swift packages MLX3DRuntime 0.3.0, ShapERuntime 0.4.0, TripoSR 0.2.0, FLiToRuntime 0.1.0 and MLX Swift 0.33.1. Keep runtime fixes upstream.
+The project resolves remote Swift packages HybridMetal 0.1.0, MLX3DRuntime 0.3.0, ShapERuntime 0.4.0, TripoSR 0.2.0, FLiToRuntime 0.1.0 and MLX Swift 0.33.1. Keep runtime fixes upstream.
 
 ---
 
@@ -146,6 +146,14 @@ flowchart LR
 
 ---
 
+### Combined viewport on Mac
+
+[HybridMetal](https://github.com/signalnotnoise/hybrid-metal-swift) is an independent Swift package. It owns the shader bundle, Metal pipeline, camera math, surfaces and environment values. The app converts runtime arrays into GaussianCloud, implements TriangleGeometry on SceneKit geometry, and maps nodes into Z-up instances. UI, generation, permissions, MCP, capture encoding and export stay in the app. Run `swift test --package-path ../hybrid-metal-swift` for the standalone renderer tests.
+
+The Model section and MCP `setCombinedView` switch display independently of the generator. The hidden SceneKit coordinator keeps applying history and owns mesh placement. Visible originals and viewport copies become Metal triangles with their existing vertex colors and transforms. The basis maps SceneKit [x,y,z] to [z,x,y]. Pin bindings and source records stay intact.
+
+Metal writes triangle depth first and depth-tests sorted translucent splats without writing their depth. Both share bounds, orbit, lighting, sky, dry shadows or water reflections, and screenshots. Geometry buffers are shared by copies. The foreground cache compares camera, lighting, geometry identity and transforms. Mesh-only mode skips Gaussian compute and drawing. Return to SceneKit for pins. PLY and mesh exports stay separate.
+
 ### Gaussian generation on Mac
 
 Each viewport hosts the same HUD in its upper-left corner. Only the HUD observes the active stats snapshot. The Metal HUD samples presented FPS, app memory footprint and total splats every half second. Screenshot renders do not contribute to FPS. After Metal completes, pixel readback and PNG encoding run off the main actor. A cancelled request or changed viewport cannot return a stale capture.
@@ -162,9 +170,11 @@ The preview camera starts on +X and orbits around FLiTo’s vertical Z axis. Eac
 
 ```mermaid
 flowchart LR
+  MacChatPanel --> StudioEnvironmentControls --> FLiToStudio
+  Mac3DPreviewView -->|visible nodes| GaussianRendererMesh[GaussianRenderer.Mesh] --> GaussianRenderer
   MacChatPanel --> FLiToControls --> FLiToStudio
   MacContentView --> FLiToStudio
-  MacContentView -->|suspend while showing splats| Mac3DPreview
+  MacContentView -->|suspend only in splat-only mode| Mac3DPreview
   MacContentView --> GaussianViewport
   FLiToStudio -->|resolve pinned Hugging Face cache| HFBundleDownloader
   FLiToStudio -->|photo and verified cache URL| GenerationSessionStore
@@ -174,7 +184,16 @@ flowchart LR
   SplatPreview --> GaussianObject[Object snapshots and transforms]
   FLiToStudio --> GaussianEnvironment --> GaussianRenderer
   StudioMCPTools --> GaussianEnvironment
-  GaussianObject --> GaussianRenderer
+  GaussianObject --> GaussianCloud --> GaussianRenderer
+  GaussianViewport --> HybridMetal --> GaussianRenderer
+  StudioMCPTools -->|background Gaussian topology edits| FLiToStudio
+  StudioMCPTools --> StudioAnimation --> GaussianViewport
+  StudioMCPTools --> SceneEffects
+  FLiToStudio --> SceneEffects
+  GaussianViewport --> SceneEffectsPass --> SceneEffectsShaders
+  SceneEffectsPass --> StudioAnimation
+  SceneEffectsPass --> SceneEffects
+  GaussianViewport --> ExhaustPass --> ExhaustShaders
   GaussianRenderer --> GaussianShaders[Gaussian.metal]
   GaussianShaders --> GaussianViewport
   GaussianViewport -->|Metal presentation timestamps| ViewportStats
@@ -306,6 +325,12 @@ Table axes: **+X right, +Z toward the user**, Y up. Pin Y is height above the ta
 
 ### Local MCP control on Mac
 
+In Mesquette-Dev, applyAnimation replaces one validated clip with optional orbit keys and acyclic Gaussian formation links. Canvas samples transforms, camera, water and exhaust at the clip time. In either build, setSceneEffects configures atmospheric overlays and emitters. A shared 33-sample history reconstructs trails when seeking. SceneEffectsPass caches a half-width, half-height premultiplied texture for cloud and fog integration, rounding odd dimensions up. FLiToStudioTests covers resizing and returning to haze alone. The Metal pass bilinearly upsamples the layer and composites after geometry without a depth buffer. Contiguous ranges share a global sort. The dev renderer combines local splat arrays once on topology changes. Placement updates GPU transforms and base bounds without rebuilding. Animated interactive frames can reuse stationary projections and quarter-resolution water reflections for up to two extra frames. Captures retain full detail. Base bounds, water level, pin bindings and exports stay fixed. See [timeline controls](MCP.md#gaussian-timeline).
+
+The 32 standard and seven development [MCP tools](MCP.md#generator-and-renderer-controls) include read-only `getRendererCapabilities` and `getRendererStats`. Visible mesh and triangle totals come from the coordinator, Gaussian counts from the active Metal preview, and app memory from the process footprint. With the HUD hidden, the listener samples recent frames passively. Stale FPS is null. The sidebar button beside the speedometer hides and restores the Create panel in SceneKit, FLiTo and combined views.
+
+`selectGenerationModel` follows the local picker. `setGenerationSettings` validates the full patch against the selected backend before applying it. Both require an idle studio and generation permission. Image access is required for image-only models and background removal. These commands preserve combined mode and leave the separate job, capture and export permission checks in place.
+
 SceneKitStudio offsets the mesh child from its raw geometry bounds, keeping the wrapper origin at the floor or airborne anchor. Camera framing, MCP world bounds and viewport exports share that placement under scaling, rotation and mesh replacement.
 
 With a single studio sharing AppModel history, the createScene tool asks the Mac user to save the visible scene as USDZ, discard it or cancel. Empty viewports omit Save. Only local approval and successful completion of any requested save retire the coordinator, undo history, pins and generation records. MacContentView rebuilds the viewport in place using sceneID. Poll getScene for newSceneStatus.
@@ -319,6 +344,8 @@ flowchart LR
   StudioMCPControl --> StudioMCPServer
   Client -->|Local authenticated POST| StudioMCPServer
   StudioMCPServer --> StudioMCPTools
+  StudioMCPTools -->|Passive FPS and memory| ViewportStats
+  StudioMCPTools -->|Permitted mesh selection and settings| AppModel
   StudioMCPTools -->|Environment, permitted sequential images and scene edits| FLiToStudio
   StudioMCPTools -->|Orbit, reset, permitted single and four-view PNG| GaussianViewport
   StudioMCPTools -->|Permitted PLY| SplatPreview
@@ -334,7 +361,7 @@ MacContentView owns the listener. Mac3DPreviewView supplies its live coordinator
 
 ## 11. Tests and how to verify
 
-Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for tool names and environment arguments in the bundled MCP guide against tools/list, loopback, inactive listener isolation, job routing after viewport switches, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
+Run `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests` for camera sampling, formation cycles, atomic effect updates and isolated listener settings, tool names, generation permissions, atomic settings, renderer measurements and environment arguments in the bundled MCP guide against tools/list, loopback, inactive listener isolation, job routing after viewport switches, New Scene consent, image upload limits and routing, viewport, transformed bounds and export checks.
 
 Test target runs on macOS via the shared scheme (`SUPPORTED_PLATFORMS = macosx xros xrsimulator`): `xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64'`. visionOS build-for-testing also compiles. **Verified compile path:**
 
@@ -345,7 +372,7 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 
 | Test file | Covers |
 |---|---|
-| `FLiToStudioTests` | Pinned Hub revision, absent app weights, offline reuse, unpinned and untrusted bundles, GPU wait cancellation, scene memory budgets, clock rollover, full Space orbit, planet visibility, Studio and Void pixels, dry surfaces, shadows, light direction, environment RPC, day and night water, MCP scene edits, four-view inspection, screenshot permissions, orientation, colors and cancellation, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real cache limit, cleanup and preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
+| `FLiToStudioTests` | Weather and particle screenshots, timeline replay, mesh-only pixels, combined screenshot, mixed depth reversal on orbit and transform cache invalidation, combined viewport switching, pinned Hub revision, absent app weights, offline reuse, unpinned and untrusted bundles, GPU wait cancellation, scene memory budgets, clock rollover, full Space orbit, planet visibility, Studio and Void pixels, dry surfaces, shadows, light direction, environment RPC, day and night water, MCP scene edits, four-view inspection, screenshot permissions, orientation, colors and cancellation, mesh isolation, Metal pixel checks for ellipse rotation, view-dependent color and depth blending, backend isolation, missing weights and optional real cache limit, cleanup and preview/PLY round trip with bundled weights and sandbox-readable FLITO_IMAGE and optional FLITO_SECOND_IMAGE |
 | `PinFillTests` | Bind/unbind, Yorkshire cast, 6 vs 21 leftover, identity, lantern height, amber bottle, pinIndex extras, extras slider max 15 |
 | `HFBundleDownloaderTests` | Pinned revisions (Shap-E + TripoSR), scope globs, checksum parse/filter, coverage gate, fail-closed verify, model switching, original photo selection, parameter snapshots, runtime options and independent resets |
 | `UpdateRecordsTests` | Partial batch alignment and unpinned viewport edits across camera lock changes |
@@ -403,9 +430,18 @@ iOS/PhotoImportControls.swift (PhotoImportControls, SinglePhotoPicker)
 GenerationRecord.swift (TripoSettings)
 macOS/MacContentView.swift
 macOS/MacChatPanelView.swift
-macOS/FLiToStudio.swift (FLiToStudio, GaussianEnvironment, GaussianEnvironment.World, FLiToStudio.Surface, FLiToControls, SplatPreview, SplatPreview.Object)
-macOS/GaussianRenderer.swift (GaussianRenderer, GaussianViewport, Canvas)
-macOS/Gaussian.metal (GaussianShaders)
+macOS/FLiToStudio.swift (FLiToStudio, StudioEnvironmentControls, FLiToControls, SplatPreview, SplatPreview.Object)
+macOS/GaussianRenderer.swift (GaussianViewport, Canvas, SceneKit and runtime adapters)
+macOS/StudioAnimation.swift (StudioAnimation, Clip, Track, Key, Channel, Easing, Pose, Link for formation parenting and camera timelines)
+macOS/SceneEffects.swift (SceneEffects, Emitter, Kind, SceneEffectsPass for bounded weather and Gaussian emitters)
+macOS/SceneEffects.metal (SceneEffectsShaders, FXCamera, FXVertex)
+macOS/ExhaustPass.swift (ExhaustPass, emissive setAfterburners viewport and screenshot pass for local Gaussian nozzles)
+macOS/Exhaust.metal (ExhaustShaders, time-varying exhaust)
+hybrid-metal-swift@0.1.0/Package.swift (HybridMetal)
+hybrid-metal-swift@0.1.0/Sources/HybridMetal/GaussianRenderer.swift (GaussianRenderer, GaussianRenderer.Mesh, GaussianRenderer.Buffers)
+hybrid-metal-swift@0.1.0/Sources/HybridMetal/Scene.swift (GaussianCloud, TriangleGeometry, TriangleData, GaussianEnvironment, GaussianEnvironment.World, HybridMetal.Surface)
+hybrid-metal-swift@0.1.0/Sources/HybridMetal/Gaussian.metal (GaussianShaders)
+hybrid-metal-swift@0.1.0/Tests/HybridMetalTests/RenderingTests.swift (RenderingTests)
 ../MesquetteTests/FLiToStudioTests.swift
 macOS/Mac3DPreviewView.swift
 macOS/SceneKitStudio.swift

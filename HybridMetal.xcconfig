@@ -1,0 +1,3 @@
+// Temporary until the range transform API ships in HybridMetal.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(ANIMATION_$(WORKSPACE_DIR:file:identifier))
+#include? "../Mesquette-Dev.xcworkspace/Animation.xcconfig"

@@ -28,7 +28,13 @@ Mac Debug downloads about 5 GB from [signalNotNoise/flito-mlx](https://huggingfa
 
 Use **Export PLY…** before clearing the preview or closing the window. The binary 3D Gaussian PLY includes opacity, scale, rotation and spherical harmonics for use in a splat viewer. Choose another photo and click **Add to scene** to keep multiple objects together. **Clear scene** removes the temporary Gaussian objects. Mesh history stays separate.
 
-After generating a FLiTo scene, turn on **Environment** and choose a preset. **Space** surrounds the scene with stars, a nebula and an optional planet. Adjust the star density, nebula color, planet radius, sun and ambient light. **Studio** uses a neutral gradient. **Void** uses black. These three presets hide the floor and pause Earth playback. Switch back to Earth to recover the previous surface.
+The Mac viewport uses the standalone [HybridMetal Swift package](https://github.com/signalnotnoise/hybrid-metal-swift) for triangle and Gaussian rendering. The project resolves the published package from GitHub. For renderer development, clone `hybrid-metal-swift` beside `Mesquette` and add the checkout to `Mesquette-Dev.xcworkspace` as a local package override. Opening `Mesquette.xcodeproj` directly uses the remote dependency.
+
+Use the right sidebar icon beside the speedometer to hide or restore the Create panel in any Mac viewport.
+
+For meshes or a mixed scene, enable **Combined viewport** under Model. Switch generators to add objects while keeping the same Metal view. Turn it off for SceneKit pin editing. See [combined viewport controls](docs/MCP.md#combined-viewport).
+
+In combined mode or after generating a FLiTo scene, turn on **Environment** and choose a preset. **Space** surrounds the scene with stars, a nebula and an optional planet. Adjust the star density, nebula color, planet radius, sun and ambient light. **Studio** uses a neutral gradient. **Void** uses black. These three presets hide the floor and pause Earth playback. Switch back to Earth to recover the previous surface.
 
 In **Earth**, choose Ground (default), Sand, Grass, Water or Sky only. Lighting adjusts the strength of directional light and projected ground shadows. Only Water uses reflections and a waterline. Scrub **Time of day** in 15-minute steps or enable **Day cycle** for a two-minute loop. Turn the cycle off to hold the current hour. Try 06:00 with yaw 180° for sunrise or 18:00 with yaw 0° for sunset. Reduce Motion pauses playback. Lighting is a viewport effect and leaves exported PLY colors unchanged.
 
@@ -106,7 +112,7 @@ and run `scripts/check-knowledge-graph.sh` — see [AGENTS.md](AGENTS.md).
 
 ## Local MCP director on Mac
 
-See the [MCP reference](docs/MCP.md) for all 24 tools, viewport compatibility, permissions, JSON examples, troubleshooting and Codex and Ollama workflows.
+See the [MCP reference](docs/MCP.md) for all 40 tools in the animation-enabled dev workspace (33 in the standalone project), viewport compatibility, permissions, JSON examples, troubleshooting and Codex and Ollama workflows.
 
 Click **MCP** in the lower right of the viewport, enable local control and choose **Copy session token**. Only one window can own port 8765. The server is off by default. Turning it off or closing the studio revokes the token and the separate screenshot, text generation, image generation and export permissions. Jobs already submitted may finish. Session job IDs expire when the listener stops. Switching viewports preserves access to existing jobs with their original permissions.
 
@@ -132,10 +138,14 @@ T3 project registration uses `http://127.0.0.1:8765/mcp` with the Authorization 
 
 | Tool | Arguments and result |
 |---|---|
+| `getRendererCapabilities` | No arguments. Available models, selection, settings, permissions, camera tools and environments. |
+| `getRendererStats` | No arguments. Recent FPS, app memory, visible meshes, triangles, Gaussian objects and splats. |
+| `selectGenerationModel` | `model` is `shapE`, `tripoSR` or `flito`. Requires the corresponding generation permission. |
+| `setGenerationSettings` | Update the selected model with a [validated settings patch](docs/MCP.md#generator-and-renderer-controls). |
 | `createScene` | No arguments. Requests local confirmation to clear the current window. Poll `getScene.newSceneStatus` for `created`, `cancelled` or `failed` after `pending` or `saving`. |
 | `getScene` | `sceneId`, `newSceneStatus`, camera and visible entities with UUIDs, pin status, positions, Euler angles and bounds. Prompts are omitted. |
 | `getSceneSize` | World min, max and size of model bounds, or `{"empty":true}`. |
-| `placeEntity` | `id`, `position` as world [x,y,z], Y up for meshes and Z up for FLiTo. |
+| `placeEntity` | `id`, `position` as world [x,y,z], Y up for SceneKit and Z up for FLiTo or combined. |
 | `rotateOnXEntity`, `rotateOnYEntity` | `id`, absolute `degrees` in −360…360. |
 | `moveCamera` | `eye` and `target` as world [x,y,z]. Returns actual values after camera limits. |
 | `frameScene` | Fit the camera to the models. |
@@ -147,16 +157,17 @@ T3 project registration uses `http://127.0.0.1:8765/mcp` with the Authorization 
 | `exportEntity`, `exportScene` | Enable local exports. Supply `format` (`usdz` or `obj`) and for an entity its `id`. Exports one flattened world-space mesh including visible copies, excluding studio fixtures. USDZ supports baked color. OBJ uses one average material. |
 | `getExportStatus` | Poll with `jobId`. Returns the unique local file path and optional MTL path in the app's Application Support/Mesquette/Exports directory. No caller-supplied paths. |
 | `takeScreenshot` | PNG of the active viewport. Gaussian captures use the current camera and a maximum edge of 1,600 pixels. Enable **Allow viewport screenshots** separately. |
-| `setGaussianEnvironment` | FLiTo only. Choose `earth`, `space`, `studio` or `void` without moving the camera. See [all settings and the Space example](docs/MCP.md#environment-presets). |
-| `orbitGaussianCamera` | FLiTo only. Absolute `yaw` (−360…360°), `pitch` (−88.8…88.8°) and `zoom` (0.3…6). Optional `skybox` and `dayCycle` booleans and decimal `timeOfDay` (0 ≤ hour < 24) control the environment. |
-| `inspectGaussianScene` | FLiTo only. No arguments. Requires screenshot permission. Returns four labeled PNGs without moving the camera. |
-| `exportGaussianPLY` | FLiTo only. No arguments. Enable local exports and poll `getExportStatus` for the combined world-space PLY. |
+| `setCombinedView` | `enabled` boolean. Show meshes and splats in one Z-up Metal viewport. Disable to return to the selected model’s native view. |
+| `setGaussianEnvironment` | FLiTo or combined. Choose `earth`, `space`, `studio` or `void` without moving the camera. See [all settings and the Space example](docs/MCP.md#environment-presets). |
+| `orbitGaussianCamera` | FLiTo or combined. Absolute `yaw` (−360…360°), `pitch` (−88.8…88.8°) and `zoom` (0.3…6). Optional `skybox` and `dayCycle` booleans and decimal `timeOfDay` (0 ≤ hour < 24) control the environment. |
+| `inspectGaussianScene` | FLiTo or combined. No arguments. Requires screenshot permission. Returns four labeled PNGs without moving the camera. |
+| `exportGaussianPLY` | Splats only. No arguments. Enable local exports and poll `getExportStatus` for the combined world-space PLY. |
 
-When FLiTo is selected locally, `getScene` reports readiness, splat count, preset, Space settings, surface, lighting strength, water level, skybox, time of day, cycle setting and camera. `getSceneSize` measures splat centers in Z-up coordinates. `frameScene` resets the camera. Mesh rotations, mesh exports and scene resets stay unavailable in this mode.
+When FLiTo is selected, `getScene` reports readiness, splat count, preset, Space settings, surface, lighting strength, water level, skybox, time of day, cycle setting and camera. `getSceneSize` measures splat centers in Z-up coordinates. `frameScene` resets the camera. Mesh rotations, mesh exports and scene resets stay unavailable in this mode.
 
 **Building a Gaussian scene through MCP**
 
-1. Select FLiTo locally. Enable image generation and viewport screenshots separately. Prepare one PNG or JPEG per object. The inspector’s background removal setting applies to each submission.
+1. Select FLiTo with `selectGenerationModel` or the picker. Enable image generation and viewport screenshots separately. Prepare one PNG or JPEG per object. The inspector’s background removal setting applies to each submission.
 2. Call `generateFromImage` with `model` set to `flito` and the first image. Poll `getGenerationStatus` with its `jobId` until completed. Repeat sequentially. Each success appends a new object. Use `cancelGeneration` to cancel your own active job.
 3. Use `getScene` to read entity IDs. Use `placeEntity` with absolute [x,y,z] coordinates and `scaleEntity` with a uniform multiplier. `duplicateEntity` copies an object in place. `removeEntity` removes it from the temporary scene.
 4. Call `inspectGaussianScene` after arranging objects. Check front, right, rear and elevated PNGs for overlap and spacing. Adjust placement and inspect again before exporting. The four views leave the interactive camera unchanged.
@@ -178,3 +189,7 @@ third-party components keep their original licenses — see
 
 This is a personal project shared as-is; issues and PRs are welcome but
 support is best-effort.
+
+### Local Gaussian animation development
+
+Until HybridMetal publishes its range API, use the sibling checkout with `GaussianTransform` in `../Mesquette-Dev.xcworkspace`. The optional `../Mesquette-Dev.xcworkspace/Animation.xcconfig` file enables the seven [timeline tools](docs/MCP.md#gaussian-timeline) for that workspace. Set `ANIMATION_signalnotnoise = HYBRID_ANIMATION` there, replacing `signalnotnoise` with the workspace parent directory's basename as a C identifier if different. The standalone project continues using the published renderer. Confirm the active build with MCP `tools/list`.

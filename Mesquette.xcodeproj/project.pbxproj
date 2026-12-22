@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A215CD5A28E4D1257B81C002 /* MCP.md in Resources */ = {isa = PBXBuildFile; fileRef = A215CD5A28E4D1257B81C001 /* MCP.md */; };
 		933ABE0C2F8DA96D002518F6 /* RealityKitContent in Frameworks */ = {isa = PBXBuildFile; productRef = 933ABE0B2F8DA96D002518F6 /* RealityKitContent */; };
 		933ABE2F2F8DA9CB002518F6 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = 933ABE2E2F8DA9CB002518F6 /* MLX */; };
 		933ABE312F8DA9CB002518F6 /* MLXFFT in Frameworks */ = {isa = PBXBuildFile; productRef = 933ABE302F8DA9CB002518F6 /* MLXFFT */; };
@@ -16,7 +15,9 @@
 		933ABE372F8DA9CB002518F6 /* MLXNN in Frameworks */ = {isa = PBXBuildFile; productRef = 933ABE362F8DA9CB002518F6 /* MLXNN */; };
 		933ABE3A2F8DA9F7002518F6 /* ShapERuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 933ABE392F8DA9F7002518F6 /* ShapERuntime */; };
 		93A4707A2F9921FC00662A91 /* bpe_simple_vocab_16e6.txt.gz in Resources */ = {isa = PBXBuildFile; fileRef = 93A470792F9921FC00662A91 /* bpe_simple_vocab_16e6.txt.gz */; };
+		A215CD5A28E4D1257B81C002 /* docs/MCP.md in Resources */ = {isa = PBXBuildFile; fileRef = A215CD5A28E4D1257B81C001 /* docs/MCP.md */; };
 		B0A5E70A2F8DA96D002518F6 /* AssetDownloader.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0A5E7012F8DA96D002518F6 /* AssetDownloader.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		BA018C002F8DA96D002518F6 /* HybridMetal in Frameworks */ = {isa = PBXBuildFile; productRef = BA018C012F8DA96D002518F6 /* HybridMetal */; };
 		C7F00D132FA2CB950050C230 /* MLX3DRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = C7F00D122FA2CB950050C230 /* MLX3DRuntime */; };
 		F1170D132FA2CB950050C230 /* FLiToRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = F1170D122FA2CB950050C230 /* FLiToRuntime */; };
 /* End PBXBuildFile section */
@@ -53,12 +54,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		A215CD5A28E4D1257B81C001 /* MCP.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = docs/MCP.md; sourceTree = "<group>"; };
 		933ABE062F8DA96D002518F6 /* Mesquette.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mesquette.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		933ABE0A2F8DA96D002518F6 /* RealityKitContent */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = RealityKitContent; sourceTree = "<group>"; };
 		933ABE1A2F8DA96E002518F6 /* MesquetteTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MesquetteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		93A470792F9921FC00662A91 /* bpe_simple_vocab_16e6.txt.gz */ = {isa = PBXFileReference; lastKnownFileType = archive.gzip; path = bpe_simple_vocab_16e6.txt.gz; sourceTree = "<group>"; };
+		A215CD5A28E4D1257B81C001 /* docs/MCP.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = docs/MCP.md; sourceTree = "<group>"; };
 		B0A5E7012F8DA96D002518F6 /* AssetDownloader.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; includeInIndex = 0; path = AssetDownloader.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BA018C092F8DA96D002518F6 /* HybridMetal.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = HybridMetal.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -117,6 +119,7 @@
 				933ABE352F8DA9CB002518F6 /* MLXLinalg in Frameworks */,
 				933ABE2F2F8DA9CB002518F6 /* MLX in Frameworks */,
 				933ABE0C2F8DA96D002518F6 /* RealityKitContent in Frameworks */,
+				BA018C002F8DA96D002518F6 /* HybridMetal in Frameworks */,
 				933ABE332F8DA9CB002518F6 /* MLXFast in Frameworks */,
 				933ABE312F8DA9CB002518F6 /* MLXFFT in Frameworks */,
 			);
@@ -142,8 +145,9 @@
 		933ABDFD2F8DA96D002518F6 = {
 			isa = PBXGroup;
 			children = (
+				BA018C092F8DA96D002518F6 /* HybridMetal.xcconfig */,
 				93A470792F9921FC00662A91 /* bpe_simple_vocab_16e6.txt.gz */,
-				A215CD5A28E4D1257B81C001 /* MCP.md */,
+				A215CD5A28E4D1257B81C001 /* docs/MCP.md */,
 				933ABE082F8DA96D002518F6 /* Mesquette */,
 				B0A5E7092F8DA96D002518F6 /* AssetDownloader */,
 				933ABE092F8DA96D002518F6 /* Packages */,
@@ -193,6 +197,7 @@
 			name = Mesquette;
 			packageProductDependencies = (
 				933ABE0B2F8DA96D002518F6 /* RealityKitContent */,
+				BA018C012F8DA96D002518F6 /* HybridMetal */,
 				933ABE2E2F8DA9CB002518F6 /* MLX */,
 				933ABE302F8DA9CB002518F6 /* MLXFFT */,
 				933ABE322F8DA9CB002518F6 /* MLXFast */,
@@ -283,6 +288,7 @@
 			mainGroup = 933ABDFD2F8DA96D002518F6;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				BA018C022F8DA96D002518F6 /* XCRemoteSwiftPackageReference "hybrid-metal-swift" */,
 				933ABE2D2F8DA9CB002518F6 /* XCRemoteSwiftPackageReference "mlx-swift" */,
 				933ABE382F8DA9F7002518F6 /* XCRemoteSwiftPackageReference "shap-e-mlx-swift" */,
 				F1170D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "flito-mlx-swift" */,
@@ -313,7 +319,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A215CD5A28E4D1257B81C002 /* MCP.md in Resources */,
+				A215CD5A28E4D1257B81C002 /* docs/MCP.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -366,6 +372,7 @@
 /* Begin XCBuildConfiguration section */
 		933ABE222F8DA96E002518F6 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BA018C092F8DA96D002518F6 /* HybridMetal.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -423,6 +430,7 @@
 		};
 		933ABE232F8DA96E002518F6 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BA018C092F8DA96D002518F6 /* HybridMetal.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -608,6 +616,7 @@
 		};
 		933ABE272F8DA96E002518F6 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BA018C092F8DA96D002518F6 /* HybridMetal.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
@@ -631,6 +640,7 @@
 		};
 		933ABE282F8DA96E002518F6 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BA018C092F8DA96D002518F6 /* HybridMetal.xcconfig */;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
@@ -800,6 +810,14 @@
 				minimumVersion = 0.4.0;
 			};
 		};
+		BA018C022F8DA96D002518F6 /* XCRemoteSwiftPackageReference "hybrid-metal-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/signalnotnoise/hybrid-metal-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.1.0;
+			};
+		};
 		C7F00D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "mlx-3d-runtime-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/signalnotnoise/mlx-3d-runtime-swift";
@@ -852,6 +870,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 933ABE382F8DA9F7002518F6 /* XCRemoteSwiftPackageReference "shap-e-mlx-swift" */;
 			productName = ShapERuntime;
+		};
+		BA018C012F8DA96D002518F6 /* HybridMetal */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BA018C022F8DA96D002518F6 /* XCRemoteSwiftPackageReference "hybrid-metal-swift" */;
+			productName = HybridMetal;
 		};
 		C7F00D122FA2CB950050C230 /* MLX3DRuntime */ = {
 			isa = XCSwiftPackageProductDependency;

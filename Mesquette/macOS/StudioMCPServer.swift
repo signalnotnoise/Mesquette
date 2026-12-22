@@ -121,6 +121,8 @@ final class StudioMCPTokenFile {
 /// run on .main so revoking access and applying a command are serialized.
 @MainActor @Observable
 final class StudioMCPServer {
+    @ObservationIgnored weak var meshProbe: ViewportRenderProbe?
+    @ObservationIgnored weak var metalProbe: ViewportRenderProbe?
     @ObservationIgnored weak var splats: FLiToStudio?
     @ObservationIgnored var capturingSplats = false
     @ObservationIgnored weak var coordinator: Mac3DPreviewView.Coordinator?
@@ -143,6 +145,8 @@ final class StudioMCPServer {
     var newSceneStatus = "idle"
     var requestingScene: Bool { newSceneStatus == "pending" || newSceneStatus == "saving" }
     var allowExport = false
+    @ObservationIgnored var editJob: (id: UUID, status: JSON, task: Task<Void, Never>)?
+    @ObservationIgnored private var executing: Set<ObjectIdentifier> = []
     @ObservationIgnored var splatJobs: [UUID: JSON] = [:]
     @ObservationIgnored var activeSplatJob: UUID?
     @ObservationIgnored var imageJobs: Set<UUID> = []
@@ -218,6 +222,9 @@ final class StudioMCPServer {
         exports.removeAll()
         allowImageGeneration = false
         imageJobs.removeAll()
+        editJob?.task.cancel()
+        editJob = nil
+        executing.removeAll()
         splatJobs.removeAll()
         activeSplatJob = nil
         buffers.removeAll()
@@ -271,10 +278,12 @@ final class StudioMCPServer {
         clients[key] = client
         client.start(queue: .main)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak client] in
-            guard let client else { return }
-            self?.buffers[key] = nil
-            self?.clients.removeValue(forKey: key)
-            client.cancel()
+            guard let self, let client, !self.executing.contains(key) else { return }
+            self.close(client)
+        }
+        // Authenticated edits can outlive the ten-second request read deadline.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self, weak client] in
+            if let client { self?.close(client) }
         }
         receive(client)
     }
@@ -286,7 +295,7 @@ final class StudioMCPServer {
                 guard let bytes, error == nil else { self.close(client); return }
                 let key = ObjectIdentifier(client)
                 self.buffers[key, default: Data()].append(bytes)
-                if let (status, body) = await self.response(to: self.buffers[key] ?? Data()) {
+                if let (status, body) = await self.response(to: self.buffers[key] ?? Data(), clientKey: key) {
                     guard self.clients[key] != nil else { return }
                     self.buffers[key] = nil
                     let header = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
@@ -302,13 +311,14 @@ final class StudioMCPServer {
     }
 
     private func close(_ client: NWConnection) {
+        executing.remove(ObjectIdentifier(client))
         buffers[ObjectIdentifier(client)] = nil
         clients.removeValue(forKey: ObjectIdentifier(client))
         client.cancel()
     }
 
     // Accept a single bounded, length-delimited POST. No streaming GET or sessions.
-    func response(to data: Data) async -> (String, Data)? {
+    func response(to data: Data, clientKey: ObjectIdentifier? = nil) async -> (String, Data)? {
         let bad = ("400 Bad Request", Data())
         guard let split = data.range(of: Data("\r\n\r\n".utf8)) else {
             return data.count > 8192 ? bad : nil
@@ -335,6 +345,7 @@ final class StudioMCPServer {
         let body = data[split.upperBound...]
         guard body.count >= length else { return nil }
         guard body.count == length else { return bad }
+        if let clientKey { executing.insert(clientKey) }
         return await rpc(body)
     }
 }
@@ -389,10 +400,10 @@ struct StudioMCPControl: View {
                             .foregroundStyle(Color.mqError)
                     }
                     Toggle("Allow Shap-E text generation", isOn: $server.allowGeneration)
-                    Text("Clients can start or cancel their own text generations. Results appear in history and use local GPU memory.")
+                    Text("Clients can select Shap-E, adjust its settings and start or cancel their own text jobs. Results appear in history.")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("Allow image-to-3D generation", isOn: $server.allowImageGeneration)
-                    Text("Clients can submit images to Shap-E, TripoSR or the selected FLiTo scene. Model weights may download on first use.")
+                    Text("Clients can select and configure available image models and submit images. Model weights may download on first use.")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("Allow local model and scene exports", isOn: $server.allowExport)
                     Toggle("Allow viewport screenshots", isOn: $server.allowScreenshots)

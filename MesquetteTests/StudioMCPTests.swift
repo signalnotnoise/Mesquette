@@ -1,5 +1,7 @@
 #if os(macOS)
 import XCTest
+import HybridMetal
+import FLiToRuntime
 import MLX3DRuntime
 import SceneKit
 import Observation
@@ -10,8 +12,151 @@ import Network
 final class StudioMCPTests: XCTestCase {
     typealias JSON = [String: Any]
 
-    func testLocalTransport() async throws {
+    func testRendererQueriesAndGenerationControls() async throws {
         let server = StudioMCPServer()
+        let model = AppModel()
+        let initial = model.generationModel
+        defer { model.generationModel = initial }
+        let studio = FLiToStudio()
+        server.appModel = model
+        server.splats = studio
+        let probe = ViewportRenderProbe()
+        server.metalProbe = probe
+
+        @discardableResult
+        func call(_ name: String, _ args: JSON = [:], fails: Bool = false) async throws -> JSON {
+            let params: JSON = ["name": name, "arguments": args]
+            let request: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params]
+            let (_, data) = await server.rpc(try JSONSerialization.data(withJSONObject: request))
+            let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
+            let result = try XCTUnwrap(reply["result"] as? JSON)
+            XCTAssertEqual(result["isError"] as? Bool ?? false, fails, name)
+            if fails { return [:] }
+            let body = try XCTUnwrap((result["content"] as? [JSON])?.first?["text"] as? String)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? JSON)
+        }
+
+        let caps = try await call("getRendererCapabilities")
+        XCTAssertEqual(caps["viewport"] as? String, "sceneKit")
+        XCTAssertEqual((caps["permissions"] as? [String: Bool])?["image"], false)
+        let idle = try await call("getRendererStats")
+        XCTAssertTrue(idle["fps"] is NSNull)
+        XCTAssertEqual(idle["meshCount"] as? Int, 0)
+        try await call("selectGenerationModel", ["model": "shapE"], fails: true)
+        server.allowGeneration = true
+        try await call("selectGenerationModel", ["model": "shapE"])
+        try await call("selectGenerationModel", ["model": "tripoSR"], fails: true)
+        try await call("setGenerationSettings", ["removeBackground": true], fails: true)
+        try await call("setGenerationSettings", ["steps": 48, "seed": 51, "guidanceScale": 7.5])
+        XCTAssertEqual(model.numInferenceSteps, 48)
+        XCTAssertEqual(model.guidanceScale, 7.5)
+        for bad: JSON in [[:], ["steps": 7.5], ["steps": true], ["steps": 99, "seed": -1],
+                          ["usesGPU": 1], ["queryBatchSize": 777], ["gridSize": 513], ["threshold": 20]] {
+            try await call("setGenerationSettings", bad, fails: true)
+        }
+        XCTAssertEqual(model.numInferenceSteps, 48)
+        XCTAssertEqual(model.seed, 51)
+        server.allowImageGeneration = true
+        try await call("setCombinedView", ["enabled": true])
+        try await call("selectGenerationModel", ["model": "tripoSR"])
+        XCTAssertEqual(model.inputMode, .image)
+        try await call("setGenerationSettings", ["imageSide": 384, "threshold": 20, "gridSize": 128])
+        XCTAssertEqual(model.tripoSettings.gridSize, 128)
+        XCTAssertEqual(model.tripoSettings.imageSide, 384)
+        studio.saving = true
+        try await call("selectGenerationModel", ["model": "shapE"], fails: true)
+        try await call("setGenerationSettings", ["threshold": 10], fails: true)
+        studio.saving = false
+        XCTAssertEqual(model.tripoSettings.threshold, 20)
+        try await call("selectGenerationModel", ["model": "flito"], fails: !FLiToStudio.isAvailable)
+        if FLiToStudio.isAvailable {
+            try await call("setGenerationSettings", ["removeBackground": true])
+            XCTAssertTrue(studio.cutout)
+            try await call("setGenerationSettings", ["gridSize": 64], fails: true)
+        }
+        XCTAssertTrue(studio.combinedView)
+        let aircraft = UUID()
+        let cloud = try FLiToGaussianArrays(xyz: [0,0,0], scaling: [0.25,0.25,0.25],
+            quaternion: [1,0,0,0], opacity: [1], rgbSH: [2,-2,-2], shDegree: 0)
+        studio.result = SplatPreview(objects: [.init(id: aircraft, source: cloud)])
+        try await call("setSceneEffects", ["rain":0.5])
+        try await call("setSceneEffects", ["rain":0,"snow":1.1], fails:true)
+        try await call("setSceneEffects", ["emitters":[["kind":"particles"]]], fails:true)
+        XCTAssertEqual(studio.effects.rain, 0.5)
+        try await call("setSceneEffects", ["rain":0])
+        var effect: JSON = ["id": aircraft.uuidString, "nozzles": [[0,0,0]], "plume": [0,1,0]]
+        try await call("setAfterburners", effect)
+        XCTAssertEqual(studio.result?.objects.first?.plume, SIMD3<Float>(0,1,0))
+        #if HYBRID_ANIMATION
+        let move: JSON = ["entityId": aircraft.uuidString, "type":"translation",
+                          "keyframes":[["time":0,"value":[0,0,0]],["time":2,"value":[2,0,0]]]]
+        let fire: JSON = ["entityId": aircraft.uuidString, "type":"effect", "preset":"afterburner",
+                          "keyframes":[["time":0,"value":[0]],["time":2,"value":[1]]]]
+        var clip: JSON = ["name":"Flyover", "duration":2, "loop":true, "tracks":[move, fire]]
+        try await call("applyAnimation", clip)
+        try await call("seekAnimation", ["time":1])
+        var clock = try XCTUnwrap(studio.animation)
+        XCTAssertFalse(clock.playing)
+        let pose = try XCTUnwrap(clock.sample(clock.time(at: 10))[aircraft])
+        XCTAssertEqual(pose.offset, [1,0,0])
+        XCTAssertEqual(pose.intensity, 0.5)
+        clock.play(at: 10)
+        clock.setSpeed(2, at: 10.5)
+        XCTAssertEqual(clock.time(at: 11), 0.5)
+        try await call("pauseAnimation")
+        try await call("setPlaybackSpeed", ["speed":2])
+        try await call("seekAnimation", ["time":3], fails:true)
+        try await call("setPlaybackSpeed", ["speed":true], fails:true)
+        clip["tracks"] = [move,move]
+        try await call("applyAnimation", clip, fails:true)
+        XCTAssertEqual(studio.animation?.time(at: 10), 1)
+        XCTAssertEqual(studio.result?.objects.first?.position, .zero)
+        let status = try await call("listAnimations")
+        XCTAssertEqual((status["animations"] as? [JSON])?.count, 1)
+        try await call("removeAnimation")
+        XCTAssertNil(studio.animation)
+        let wing = UUID()
+        studio.result?.objects.append(.init(id: wing, source: cloud))
+        let link = ["child":wing.uuidString,"parent":aircraft.uuidString]
+        clip["parents"] = [link]
+        clip["tracks"] = [move]
+        clip["camera"] = [["time":0,"value":[0,0,1]],["time":2,"value":[180,20,3]]]
+        try await call("applyAnimation", clip)
+        try await call("seekAnimation", ["time":1])
+        XCTAssertEqual(studio.animation?.sample(1)[wing]?.offset, [1,0,0])
+        XCTAssertEqual(studio.animation?.camera(at: 1), [90,10,2])
+        clip["parents"] = [link,["child":aircraft.uuidString,"parent":wing.uuidString]]
+        try await call("applyAnimation", clip, fails:true)
+        XCTAssertEqual(studio.animation?.targets.count, 2)
+        studio.result?.objects.removeLast()
+        XCTAssertNil(studio.animation)
+        clip["tracks"] = []
+        clip["parents"] = []
+        try await call("applyAnimation", clip)
+        try await call("removeAnimation")
+        #endif
+        effect["plume"] = [0,0,0]
+        try await call("setAfterburners", effect, fails: true)
+        XCTAssertEqual(studio.result?.objects.first?.plume, SIMD3<Float>(0,1,0))
+        effect["nozzles"] = []
+        try await call("setAfterburners", effect)
+        XCTAssertEqual(studio.result?.objects.first?.nozzles, [])
+        let now = CACurrentMediaTime()
+        probe.recordFrame(at: now - 0.02)
+        probe.recordFrame(at: now)
+        let stats = try await call("getRendererStats")
+        XCTAssertEqual(stats["viewport"] as? String, "combined")
+        XCTAssertEqual(try XCTUnwrap(stats["fps"] as? Double), 50, accuracy: 0.1)
+        XCTAssertTrue(model.generationOrder.isEmpty)
+        XCTAssertFalse(server.allowScreenshots)
+    }
+
+    func testLocalTransport() async throws {
+        // A test listener must never overwrite a running studio's bookmarked token file.
+        let suite = "StudioMCPTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = StudioMCPServer(tokenFile: StudioMCPTokenFile(defaults: defaults))
         defer { server.stop() }
         let ready = expectation(description: "Listener bound")
         server.start(port: .any)
@@ -233,6 +378,25 @@ final class StudioMCPTests: XCTestCase {
         let read = try XCTUnwrap(readResponse["text"] as? String)
         XCTAssertTrue(read.contains(model.id.uuidString))
         XCTAssertFalse(read.contains(model.prompt))
+        let studio = FLiToStudio()
+        server.splats = studio
+        studio.meshCoordinator = c
+        try await call("setCombinedView", ["enabled": true])
+        try await call("setGaussianEnvironment", ["environment": "space"])
+        XCTAssertEqual(studio.environment.world, .space)
+        let liveStats = try await call("getRendererStats")
+        let statsBody = try XCTUnwrap(liveStats["text"] as? String)
+        let stats = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(statsBody.utf8)) as? JSON)
+        XCTAssertEqual(stats["meshCount"] as? Int, 2)
+        XCTAssertGreaterThan(try XCTUnwrap(stats["triangleCount"] as? Int), 0)
+        let mixed = try await call("getScene")
+        XCTAssertTrue((mixed["text"] as? String)?.contains(model.id.uuidString) == true)
+        try await call("placeEntity", ["id": pinned.id.uuidString, "position": [1,2,3]], fails: true)
+        try await call("placeEntity", ["id": model.id.uuidString, "position": [1,2,3]])
+        XCTAssertEqual(c.addedNodes[model.id]?.simdPosition, SIMD3<Float>(2,3,1))
+        try await call("placeEntity", ["id": model.id.uuidString, "position": [0,0,0]])
+        try await call("setCombinedView", ["enabled": false])
+        server.splats = nil
         let sizeResponse = try await call("getSceneSize")
         let size = try XCTUnwrap(sizeResponse["text"] as? String)
         XCTAssertTrue(size.contains("\"size\":[1,1,1]"))
@@ -340,7 +504,6 @@ final class StudioMCPTests: XCTestCase {
         await vm.generationTask?.value
         let cancelled = try await payload("getGenerationStatus", job)
         XCTAssertEqual(cancelled["status"] as? String, "cancelled")
-        let studio = FLiToStudio()
         studio.select(.flito, appModel: app)
         XCTAssertTrue(studio.isSelected)
         server.splats = studio

@@ -335,15 +335,22 @@ extension Mac3DPreviewView {
                 cameraTracking != .none || !walkKeys.isEmpty
         }
 
+        func refreshCombinedView() {
+            guard let studio = pending?.mcp?.splats, studio.combinedView else { return }
+            studio.canvas?.needsDisplay = true
+        }
+
         func editFromDirector(_ node: SCNNode, change: (SCNNode) -> Void) {
             let before = snapshot(node)
             change(node)
+            refreshCombinedView()
             registerUndo(node: node, before: before, actionName: "Director Edit")
         }
 
         // Copies belong only to this viewport. Detached originals stay in
         // addedNodes so the next history refresh cannot recreate them.
         func setDirectorVisibility(_ visible: Bool, id: UUID, node: SCNNode, root: SCNNode, copy: Bool) {
+            defer { refreshCombinedView() }
             if visible {
                 root.addChildNode(node)
                 if copy { directorCopies[id] = node }
@@ -373,6 +380,7 @@ extension Mac3DPreviewView {
                 node.eulerAngles = before.eulerAngles
                 node.scale = before.scale
                 SCNTransaction.commit()
+                target.refreshCombinedView()
                 target.registerRedo(node: node, after: after, before: before, actionName: actionName)
             }
             undoManager.setActionName(actionName)
@@ -386,6 +394,7 @@ extension Mac3DPreviewView {
                 node.eulerAngles = after.eulerAngles
                 node.scale = after.scale
                 SCNTransaction.commit()
+                target.refreshCombinedView()
                 target.registerUndo(node: node, before: before, actionName: actionName)
             }
             undoManager.setActionName(actionName)

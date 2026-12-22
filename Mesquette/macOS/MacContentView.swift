@@ -2,6 +2,7 @@
 // Mesquette — macOS only
 
 #if os(macOS)
+import HybridMetal
 import MLX3DRuntime
 import SwiftUI
 
@@ -51,8 +52,9 @@ struct MacContentView: View {
                     },
                     shadingMode:   model.shadingMode,
                     mcp: mcp,
-                    suspended: splats.isSelected,
-                    showStats:     isStatsVisible && !splats.isSelected,
+                    suspended: splats.isSelected && !splats.combinedView,
+                    showStats:     isStatsVisible && !splats.usesMetal,
+                    passiveStats:  mcp.enabled && !splats.usesMetal,
                     isGenerating:  model.isGenerating,
                     stats:         stats
                 )
@@ -65,10 +67,12 @@ struct MacContentView: View {
                 }
                 .onAppear {
                     model.macStudios.insert(ObjectIdentifier(mcp))
+                    mcp.meshProbe = stats.probe
+                    mcp.metalProbe = metalStats.probe
                     mcp.appModel = model
                     mcp.splats = splats
                     mcp.viewModel = viewModel
-                    stats.setActive(isStatsVisible && !splats.isSelected)
+                    stats.setActive(isStatsVisible && !splats.usesMetal)
                 }
                 .onDisappear {
                     model.macStudios.remove(ObjectIdentifier(mcp))
@@ -76,7 +80,7 @@ struct MacContentView: View {
                     stats.setActive(false)
                 }
                 .onChange(of: isStatsVisible) { _, active in
-                    stats.setActive(active && !splats.isSelected)
+                    stats.setActive(active && !splats.usesMetal)
                 }
                 .overlay(alignment: .bottomLeading) {
                     if isPinning || !model.placementPins.isEmpty {
@@ -87,22 +91,25 @@ struct MacContentView: View {
                 }
 
                 // Retain the mesh coordinator and its viewport-only edits while hidden.
-                .opacity(splats.isSelected ? 0 : 1)
-                .allowsHitTesting(!splats.isSelected)
-                .accessibilityHidden(splats.isSelected)
+                .opacity(splats.usesMetal ? 0 : 1)
+                .allowsHitTesting(!splats.usesMetal)
+                .accessibilityHidden(splats.usesMetal)
 
-                if splats.isSelected {
+                if splats.usesMetal {
                     ZStack {
                         Color.mqViewport
-                        if let renderer = splats.renderer {
+                        if let renderer = splats.activeRenderer {
                             GaussianViewport(renderer: renderer, studio: splats,
                                              probe: isStatsVisible && splats.job == nil ? metalStats.probe : nil,
+                                             passiveProbe: mcp.enabled ? metalStats.probe : nil,
                                              failure: $splats.failure)
                                 .onChange(of: splats.environment.world == .earth && splats.dayCycle && splats.skybox && !reduceSkyMotion && splats.job == nil,
                                           initial: true) { _, playing in
                                     splats.updateCycle(playing: playing)
                                 }
                                 .onDisappear { splats.updateCycle(playing: false) }
+                        } else if splats.combinedView {
+                            ProgressView("Preparing Metal viewport…")
                         } else if splats.job != nil {
                             ProgressView(splats.phase)
                         } else {
@@ -119,10 +126,13 @@ struct MacContentView: View {
                         }
                     }
                     .overlay(alignment: .topTrailing) {
-                        ToolbarIconButton(
-                            icon: "speedometer", isActive: isStatsVisible,
-                            help: isStatsVisible ? "Hide performance HUD" : "Show FPS, app memory and splat count"
-                        ) { isStatsVisible.toggle() }
+                        HStack(spacing: 6) {
+                            ToolbarIconButton(
+                                icon: "speedometer", isActive: isStatsVisible,
+                                help: isStatsVisible ? "Hide performance HUD" : "Show FPS, app memory and splat count"
+                            ) { isStatsVisible.toggle() }
+                            inspectorButton
+                        }
                         .padding(8)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
                         .padding(12)
@@ -183,8 +193,24 @@ struct MacContentView: View {
                 .background(Color.mqSurface)
             }
         }
+        .task(id: splats.combinedView && splats.renderer == nil) {
+            guard splats.combinedView, splats.renderer == nil else {
+                splats.emptyRenderer = nil
+                return
+            }
+            do {
+                let preview = try await GaussianRenderer.empty()
+                try Task.checkCancellation()
+                splats.emptyRenderer = preview
+            } catch is CancellationError {
+                return
+            } catch {
+                splats.failure = error.localizedDescription
+                splats.combinedView = false
+            }
+        }
         .onDisappear { splats.job?.cancel() }
-        .onChange(of: splats.isSelected) { _, selected in
+        .onChange(of: splats.usesMetal) { _, selected in
             stats.setActive(isStatsVisible && !selected)
             if selected { isPinning = false }
         }
@@ -212,6 +238,13 @@ struct MacContentView: View {
     }
 
     // MARK: - Viewport toolbar
+
+    private var inspectorButton: some View {
+        ToolbarIconButton(icon: "sidebar.right", isActive: !isInspectorVisible,
+                          help: isInspectorVisible ? "Hide create panel" : "Show create panel") {
+            isInspectorVisible.toggle()
+        }
+    }
 
     private var viewportToolbar: some View {
         HStack(spacing: 6) {
@@ -304,17 +337,7 @@ struct MacContentView: View {
                 isHistoryVisible.toggle()
             }
 
-            ToolbarIconButton(
-                icon: isInspectorVisible
-                    ? "sidebar.right"
-                    : "sidebar.trailing",
-                isActive: !isInspectorVisible,
-                help: isInspectorVisible
-                    ? "Hide create panel"
-                    : "Show create panel"
-            ) {
-                isInspectorVisible.toggle()
-            }
+            inspectorButton
         }
         .padding(8)
         .background(

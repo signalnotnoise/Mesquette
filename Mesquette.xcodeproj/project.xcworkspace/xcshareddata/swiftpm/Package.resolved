@@ -1,5 +1,5 @@
 {
-  "originHash" : "f52e3af5c773b3bd4762c17b999eb24105e89af4b1ddeeb505df7a7f2d73cf3e",
+  "originHash" : "584ba0f636413d17892fe228f47786b4649c55aeb26cb4e12a373ac4ce2bf386",
   "pins" : [
     {
       "identity" : "flito-mlx-swift",
@@ -7,6 +7,15 @@
       "location" : "https://github.com/signalnotnoise/flito-mlx-swift.git",
       "state" : {
         "revision" : "0420d7d2aac22bce0196b4cd605ab2c35b1c55db",
+        "version" : "0.1.0"
+      }
+    },
+    {
+      "identity" : "hybrid-metal-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/signalnotnoise/hybrid-metal-swift",
+      "state" : {
+        "revision" : "229b0db3ac8f4febfe81a4db5c6456ee773f153f",
         "version" : "0.1.0"
       }
     },
