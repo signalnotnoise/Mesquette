@@ -17,6 +17,7 @@ nonisolated struct SplatPreview: Sendable {
         var nozzles: [SIMD3<Float>] = []
         var plume = SIMD3<Float>.zero
         var localBounds: (SIMD3<Float>, SIMD3<Float>)?
+        var cloud: GaussianCloud? = nil
     }
 
     var objects: [Object]
@@ -44,6 +45,53 @@ nonisolated struct SplatPreview: Sendable {
     }
 
     #if HYBRID_ANIMATION
+    // Validate each part once off-main and reuse cached clouds/bounds across
+    // edits so multi-part scenes never concatenate monolithic [Float] arrays.
+    @concurrent func preparedClouds() async throws -> (SplatPreview, [GaussianCloud]) {
+        guard let first = objects.first else { throw GaussianRenderer.Failure("Empty scene") }
+        try Task.checkCancellation()
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let footprint = ProcessMemoryReader.currentFootprintBytes() else {
+            throw GaussianRenderer.Failure("Unable to check scene memory capacity.")
+        }
+        let ram = ProcessInfo.processInfo.physicalMemory
+        let limit = min(ram - ram / 4, device.recommendedMaxWorkingSetSize)
+        let used = max(footprint, UInt64(device.currentAllocatedSize))
+        let n = count
+        let degree = first.source.shDegree
+        try Self.checkCapacity(count: n, degree: degree, copying: false, exporting: false,
+                               available: limit - min(limit, used), maxBuffer: device.maxBufferLength)
+        var scene = self
+        var clouds: [GaussianCloud] = []
+        clouds.reserveCapacity(objects.count)
+        for i in objects.indices {
+            try Task.checkCancellation()
+            let data = scene.objects[i].source
+            guard data.shDegree == degree else { throw GaussianRenderer.Failure("Incompatible splat colors") }
+            if scene.objects[i].localBounds == nil {
+                let xyz = data.xyz
+                var low = SIMD3<Float>(repeating: .infinity), high = -low
+                for k in stride(from: 0, to: xyz.count, by: 3) {
+                    if k.isMultiple(of: 49152) { try Task.checkCancellation() }
+                    let point = SIMD3(xyz[k], xyz[k+1], xyz[k+2])
+                    low = simd_min(low, point)
+                    high = simd_max(high, point)
+                }
+                scene.objects[i].localBounds = (low, high)
+            }
+            let cloud: GaussianCloud
+            if let cached = scene.objects[i].cloud {
+                cloud = cached
+            } else {
+                cloud = try GaussianCloud(xyz: data.xyz, scaling: data.scaling, quaternion: data.quaternion,
+                                          opacity: data.opacity, rgbSH: data.rgbSH, shDegree: data.shDegree)
+                scene.objects[i].cloud = cloud
+            }
+            clouds.append(cloud)
+        }
+        return (scene, clouds)
+    }
+
     func transforms(_ poses: [UUID: StudioAnimation.Pose]) -> [GaussianTransform] {
         var start = 0
         return objects.map { object in
@@ -67,22 +115,21 @@ nonisolated struct SplatPreview: Sendable {
         let coefficients = (degree + 1) * (degree + 1)
         guard count <= Int(UInt32.max) / coefficients else { throw failure }
         // xyz, scale, quaternion, opacity, and RGB spherical harmonics.
-        let attributes = (11 + 3 * coefficients) * 4
-        let joined = copying ? attributes : 0
+        let cpuAttributes = (11 + 3 * coefficients) * 4
+        // GPU stores rgbSH as Float16 (packed_half3); xyz/scale/quat/opacity stay Float32.
+        let gpuAttributes = 11 * 4 + 3 * coefficients * 2
+        let joined = copying ? cpuAttributes : 0
         let bytesPerPoint: Int
         if exporting {
             // GaussianExport holds floats, little-endian words and output Data
             // simultaneously. PLY adds three normal components per vertex.
-            bytesPerPoint = joined + 3 * (attributes + 12)
+            bytesPerPoint = joined + 3 * (cpuAttributes + 12)
         } else {
-            // Largest buffer is either projected ellipses or SH coefficients.
-            guard count <= maxBuffer / max(48, 12 * coefficients) else { throw failure }
-            #if HYBRID_ANIMATION
-            // Budget both the primary and the lazy water-reflection projection buffers.
-            bytesPerPoint = joined + attributes + 2 * 48 + 4
-            #else
-            bytesPerPoint = joined + attributes + 48 + 4
-            #endif
+            // Largest buffer is either quaternion data (16 B), projected ellipses (32 B) or Float16 SH coefficients.
+            guard count <= maxBuffer / max(32, 6 * coefficients) else { throw failure }
+            // HybridMetal 0.2 can allocate a secondary projection and sort keys
+            // for reflections even when the development timeline is disabled.
+            bytesPerPoint = joined + gpuAttributes + 2 * 32 + 2 * 4 + 4
         }
         let overhead: UInt64 = 1 << 20 // histogram, indirect arguments, header and alignment
         guard available >= overhead, UInt64(count) <= (available - overhead) / UInt64(bytesPerPoint)
@@ -170,7 +217,35 @@ extension GaussianEnvironment {
 @MainActor @Observable
 final class FLiToStudio {
     private(set) var isSelected = false
-    var combinedView = false
+    var combinedView = false {
+        didSet {
+            #if HYBRID_ANIMATION
+            if !combinedView, animation?.rig?.meshAnchors.isEmpty == false { animation = nil }
+            #endif
+        }
+    }
+
+    var pinnedMeshIDs: Set<UUID>? {
+        guard let owner = meshCoordinator?.pending else { return nil }
+        return Set(owner.pins.compactMap(\.recordID)).union(owner.records.filter { $0.pinID != nil }.map(\.id))
+    }
+
+    #if HYBRID_ANIMATION
+    func rigMeshes(_ meshes: [GaussianRenderer.Mesh]) -> [GaussianRenderer.Mesh] {
+        guard let pinnedMeshIDs else { return [] }
+        return meshes.filter { !pinnedMeshIDs.contains($0.id) }
+    }
+
+    func invalidateMissingRigMeshes(_ meshes: [GaussianRenderer.Mesh]) {
+        guard let rig = animation?.rig, !rig.meshAnchors.isEmpty else { return }
+        let eligible = Set(rigMeshes(meshes).map(\.id))
+        if !rig.meshAnchors.keys.allSatisfy(eligible.contains) {
+            animation = nil
+            canvas?.animateTracks = false
+            canvas?.needsDisplay = true
+        }
+    }
+    #endif
     var usesMetal: Bool { isSelected || combinedView }
     var emptyRenderer: GaussianRenderer?
     var activeRenderer: GaussianRenderer? { renderer ?? (combinedView ? emptyRenderer : nil) }
@@ -186,7 +261,7 @@ final class FLiToStudio {
 
     static var isAvailable: Bool { HFBundleDownloader.flitoRevision != nil }
 
-    func select(_ backend: MLX3DBackend, appModel: AppModel) {
+    func select(_ backend: AppGenerationModel, appModel: AppModel) {
         guard !busy, !appModel.isDirectorBusy, !appModel.isProcessingImage else { return }
         isSelected = backend == .flito
         if !isSelected { appModel.generationModel = backend }
@@ -235,7 +310,11 @@ final class FLiToStudio {
                 let ids = Set(result?.objects.map(\.id) ?? [])
                 effects.emitters.removeAll { !ids.contains($0.entityId) }
             }
-            if let animation, !animation.targets.isSubset(of: Set(result?.objects.map(\.id) ?? [])) {
+            var available = Set(result?.objects.map(\.id) ?? [])
+            #if HYBRID_ANIMATION
+            if let rig = animation?.rig { available.formUnion(rig.meshAnchors.keys) }
+            #endif
+            if let animation, !animation.targets.isSubset(of: available) {
                 self.animation = nil
             }
         }
@@ -292,8 +371,17 @@ final class FLiToStudio {
         defer { arranging = false }
         try Task.checkCancellation()
         if scene.objects.isEmpty { clearPreview(); return }
+        #if HYBRID_ANIMATION
+        let (prepared, clouds) = try await scene.preparedClouds()
+        try Task.checkCancellation()
+        renderer?.discardViewportCache()
+        canvas?.renderer = nil
+        renderer = nil
+        let preview = try await GaussianRenderer.prepare(clouds)
+        #else
         let (prepared, arrays) = try await scene.prepared()
         let preview = try await GaussianRenderer.prepare(arrays)
+        #endif
         try Task.checkCancellation()
         result = prepared
         renderer = preview
@@ -369,8 +457,17 @@ final class FLiToStudio {
                 let offset = renderer.map { framing($0, []).1.y + 0.6 } ?? 0
                 scene.objects.append(.init(id: id, source: splats.arrays, position: [0, offset, 0]))
                 phase = "Preparing Gaussian preview…"
+                #if HYBRID_ANIMATION
+                let (prepared, clouds) = try await scene.preparedClouds()
+                try Task.checkCancellation()
+                renderer?.discardViewportCache()
+                canvas?.renderer = nil
+                renderer = nil
+                let preview = try await GaussianRenderer.prepare(clouds)
+                #else
                 let (prepared, arrays) = try await scene.prepared()
                 let preview = try await GaussianRenderer.prepare(arrays)
+                #endif
                 try Task.checkCancellation()
                 result = prepared
                 renderer = preview

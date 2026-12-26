@@ -3,6 +3,8 @@
 
 import Foundation
 import ModelIO
+import MLX3DRuntime
+import struct MLX3DRuntime.Mesh
 import ImageIO
 import ShapERuntime
 import UniformTypeIdentifiers
@@ -61,12 +63,18 @@ nonisolated enum MeshExporter {
     // MARK: - Public
 
     /// Export `mesh` to `url`. Format is inferred from the path extension (`.obj` / `.usdz`).
-    nonisolated static func export(_ mesh: MeshResult, to url: URL) throws {
+    nonisolated static func export(_ mesh: MeshResult, materialMesh: Mesh? = nil, to url: URL) throws {
         let ext = url.pathExtension.lowercased()
         switch ext {
         case "obj":
             try exportOBJ(mesh, to: url)
         case "usdz":
+            #if MLX_PBR
+            if let materialMesh, materialMesh.pbr != nil {
+                try MeshExport.writeUSDZ(materialMesh, to: url, options: .init(upAxis: .yUp))
+                return
+            }
+            #endif
             try exportUSDZ(mesh, to: url)
         default:
             throw MeshExporterError.unsupportedFormat

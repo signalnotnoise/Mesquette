@@ -2,7 +2,90 @@
 // Mesquette — Shared across platforms
 
 import Foundation
+import MLX3DRuntime
+import struct MLX3DRuntime.Mesh
 import ShapERuntime
+#if os(macOS) && MLX_PBR && HYBRID_LOD
+import HybridMetal
+
+private extension PreparedMaterialMesh {
+    nonisolated static func material(_ source: PBRMaterial) -> TriangleMaterial {
+        func map(_ input: PBRChannel?) -> TriangleMaterial.Channel? {
+            guard let input else { return nil }
+            let component: TriangleMaterial.Channel.Component
+            switch input.component {
+            case .r: component = .r
+            case .g: component = .g
+            case .b: component = .b
+            case .a: component = .a
+            }
+            return .init(input.texture, component)
+        }
+
+        let alpha: TriangleMaterial.AlphaMode
+        switch source.alphaMode {
+        case .opaque: alpha = .opaque
+        case .blend: alpha = .blend
+        case .mask(let cutoff): alpha = .mask(cutoff: cutoff)
+        }
+        return TriangleMaterial(
+            alphaMode: alpha, baseColorFactor: source.baseColorFactor,
+            opacityFactor: source.opacityFactor, metallicFactor: source.metallicFactor,
+            roughnessFactor: source.roughnessFactor, emissiveFactor: source.emissiveFactor,
+            occlusionStrength: source.occlusionStrength, normalScale: source.normalScale,
+            baseColorMap: source.baseColorMap, metallicMap: map(source.metallicMap),
+            roughnessMap: map(source.roughnessMap), opacityMap: map(source.opacityMap),
+            normalMap: source.normalMap, occlusionMap: map(source.occlusionMap),
+            emissiveMap: source.emissiveMap
+        )
+    }
+}
+#endif
+
+/// Keep export attributes and the validated Metal buffers with the same final mesh.
+nonisolated struct PreparedMaterialMesh: Sendable {
+    let source: Mesh
+    #if os(macOS) && MLX_PBR && HYBRID_LOD
+    let triangles: TriangleData
+    #endif
+
+    init(source: Mesh, preview: MeshResult) throws {
+        self.source = source
+        #if os(macOS) && MLX_PBR && HYBRID_LOD
+        func packed<T>(_ values: [T]) -> Data { values.withUnsafeBytes { Data($0) } }
+        let pbr = source.pbr
+        let uv: TriangleData.UVs?
+        switch pbr?.uvs {
+        case .vertex(let pairs): uv = .vertex(packed(pairs))
+        case .faceVarying(let pairs): uv = .faceVarying(packed(pairs))
+        case nil: uv = nil
+        }
+        // SceneKit uses linearized vertex colors and synthetic ramp coordinates.
+        // HybridMetal needs original sRGB and only authored UVs.
+        var colors: Data?
+        if let rgb = source.vertexColors {
+            var rgba = [Float]()
+            rgba.reserveCapacity(source.vertexCount * 4)
+            for i in 0..<source.vertexCount {
+                if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+                rgba.append(rgb[3 * i])
+                rgba.append(rgb[3 * i + 1])
+                rgba.append(rgb[3 * i + 2])
+                rgba.append(pbr?.opacity?[i] ?? 1)
+            }
+            colors = packed(rgba)
+        }
+        triangles = try TriangleData(
+            positions: preview.vertices.data, indices: preview.faces.data, colors: colors,
+            normals: preview.vertexChannels?["normal"]?.data, uvs: uv,
+            materialIDs: pbr?.faceMaterials.map(packed), opacity: pbr?.opacity.map(packed),
+            metallic: pbr?.metallic.map(packed), roughness: pbr?.roughness.map(packed),
+            occlusion: pbr?.occlusion.map(packed), emissive: pbr?.emissive.map(packed),
+            materials: pbr?.materials.map(Self.material), textures: pbr?.textures ?? []
+        )
+        #endif
+    }
+}
 
 /// TripoSR settings stay independent of Shap-E's diffusion presets.
 nonisolated struct TripoSettings: Sendable, Codable, Equatable {
@@ -13,6 +96,13 @@ nonisolated struct TripoSettings: Sendable, Codable, Equatable {
     var threshold = 25
     var queryBatchSize = 8192
     var usesGPU = true
+}
+
+/// TRELLIS.2 image-to-3D settings. `pipeline` is a
+/// `TRELLIS2PipelineType` raw value; the seed comes from
+/// `GenerationParams.seed`.
+nonisolated struct TrellisSettings: Sendable, Codable, Equatable {
+    var pipeline = "1024_cascade"
 }
 
 /// Parameters used for a generation run (for library / iterate-from-this).
@@ -29,8 +119,12 @@ struct GenerationParams: Sendable, Codable, Equatable {
     var inputMode: String
     var tripoSettings: TripoSettings?
     var removeImageBackground: Bool?
+    var trellisSettings: TrellisSettings? = nil
 
     var summary: String {
+        if let trellisSettings {
+            return "TRELLIS.2 · \(trellisSettings.pipeline) · seed \(seed)"
+        }
         if let tripoSettings {
             return "TripoSR · \(tripoSettings.imageSide) px · grid \(gridSize) · threshold \(tripoSettings.threshold)"
         }
@@ -45,6 +139,8 @@ struct GenerationRecord: Identifiable, Sendable {
     let timestamp: Date
     var status: Status
     var latestMesh: MeshResult?
+    /// Original material-bearing mesh for USDZ export. Preview tensors are lossy.
+    var materialMesh: PreparedMaterialMesh?
     /// Optional on-disk export of the **final** mesh only (not progressive partials).
     var finalMeshURL: URL?
     /// Snapshot of generation parameters (set when the run starts / completes).

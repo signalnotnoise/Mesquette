@@ -249,6 +249,9 @@ struct Mac3DPreviewView: NSViewRepresentable {
         for (i, record) in recordsWithMesh.enumerated() {
             guard let mesh = record.latestMesh,
                   let geometry = buildGeometry(from: mesh) else { continue }
+            #if MLX_PBR && HYBRID_LOD
+            if let triangles = record.materialMesh?.triangles { geometry.preparedTriangles = triangles }
+            #endif
 
             let x = record.offsetX ?? Float(i) * 0.7
             let y = record.offsetY ?? 0

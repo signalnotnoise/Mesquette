@@ -96,7 +96,7 @@ final class HFBundleDownloaderTests: XCTestCase {
 final class ModelSelectionTests: XCTestCase {
     func testDefaultModelIsShapEOrPersisted() {
         let app = AppModel()
-        XCTAssertTrue([MLX3DBackend.shapE, .tripoSR].contains(app.generationModel))
+        XCTAssertTrue([AppGenerationModel.shapE, .tripoSR, .trellis2].contains(app.generationModel))
     }
 
     func testImageSettingsSnapshotAndResetAreModelSpecific() throws {
@@ -163,6 +163,28 @@ final class ModelSelectionTests: XCTestCase {
         app.inputMode = .text
         app.generationModel = .tripoSR
         XCTAssertEqual(app.inputMode, .image)
+        app.generationModel = .shapE  // restore persisted default for other tests
+    }
+
+    func testSelectingTRELLIS2ForcesImageModeAndSnapshotsSettings() {
+        let app = AppModel()
+        app.generationModel = .shapE
+        app.inputMode = .text
+        app.generationModel = .trellis2
+        XCTAssertEqual(app.inputMode, .image)
+        app.trellisSettings.pipeline = "512"
+        let params = app.currentParamsSnapshot()
+        XCTAssertEqual(params.trellisSettings?.pipeline, "512")
+        XCTAssertNil(params.tripoSettings)
+        XCTAssertEqual(params.batchSize, 1)
+        app.resetGenerationParameters()
+        XCTAssertEqual(app.trellisSettings.pipeline, "1024")  // standard preset
+        app.qualityPreset = .high
+        XCTAssertEqual(app.trellisSettings.pipeline, "1024_cascade")
+        app.qualityPreset = .preview
+        XCTAssertEqual(app.trellisSettings.pipeline, "512")
+        app.qualityPreset = .standard
+        XCTAssertEqual(app.trellisSettings.pipeline, "1024")
         app.generationModel = .shapE  // restore persisted default for other tests
     }
 }

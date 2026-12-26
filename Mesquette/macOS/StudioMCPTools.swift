@@ -1,6 +1,10 @@
 #if os(macOS)
 import HybridMetal
+#if HYBRID_ANIMATION
+import SpatialRig
+#endif
 import SceneKit
+import MetalKit
 import AppKit
 import MLX3DRuntime
 import FLiToRuntime
@@ -9,8 +13,10 @@ extension StudioMCPServer {
     typealias JSON = [String: Any]
 
     enum Tool: String, CaseIterable {
+        case applyRig, getRig, getPose, setJoint, setPose, attachEntity, detachEntity, applyRigClip, removeRig
         case applyAnimation, listAnimations, playAnimation, pauseAnimation, seekAnimation, setPlaybackSpeed, removeAnimation
         case selectGenerationModel, setGenerationSettings, getRendererStats, getRendererCapabilities
+        case getViewportSize, resizeViewport
         case setCombinedView, setGaussianEnvironment, orbitGaussianCamera, exportGaussianPLY, inspectGaussianScene
         case createScene, getScene, getSceneSize, moveCamera, frameScene, placeEntity
         case generateEntity, generateBatch, generateFromImage, getGenerationStatus, cancelGeneration
@@ -27,11 +33,17 @@ extension StudioMCPServer {
             var properties: JSON = [:]
             switch self {
             case .selectGenerationModel:
-                description = "Select the studio generator without starting a job. Image permission for TripoSR or FLiTo, Text or Image for Shap-E. Combined mode preserves both layers."
-                properties = ["model": ["type": "string", "enum": ["shapE", "tripoSR", "flito"]]]
+                description = "Select the studio generator without starting a job. Image permission for TripoSR, TRELLIS.2 or FLiTo, Text or Image for Shap-E. Combined mode preserves both layers."
+                properties = ["model": ["type": "string", "enum": ["shapE", "tripoSR", "trellis2", "flito"]]]
             case .setGenerationSettings:
-                description = "Update the selected model atomically. Shap-E accepts guidanceScale, steps, seed and removeBackground. Both mesh models accept gridSize, queryBatchSize and usesGPU. TripoSR also accepts imageSide, foregroundPercent, backgroundPercent and threshold. FLiTo accepts only removeBackground. Requires matching generation permission."
+                description = "Update the selected model atomically. Shap-E accepts guidanceScale, steps, seed and removeBackground. Both mesh models accept gridSize, queryBatchSize and usesGPU. TripoSR also accepts imageSide, foregroundPercent, backgroundPercent and threshold. TRELLIS.2 accepts seed (pipeline is set in the app UI). FLiTo accepts only removeBackground. Requires matching generation permission."
                 properties = Tool.settingSchema
+            case .getViewportSize:
+                description = "Read viewport width and height in pixels, backingScale and viewport mode. Metal reports drawable size. SceneKit reports backing bounds."
+            case .resizeViewport:
+                description = "Resize this Mac studio window to an exact viewport width and height in pixels. Keeps sidebar and camera settings. Requires a resizable, non-full-screen window and a size that fits the display."
+                let pixels: JSON = ["type": "integer", "minimum": 1, "maximum": 16384]
+                properties = ["width": pixels, "height": pixels]
             case .getRendererStats:
                 description = "Read recent FPS, process memoryBytes and visible mesh, triangle, Gaussian object and splat counts. Missing measurements are null."
             case .getRendererCapabilities:
@@ -67,11 +79,12 @@ extension StudioMCPServer {
             case .exportGaussianPLY:
                 description = "Export the current FLiTo result as a local Gaussian PLY with export permission. Poll getExportStatus."
             case .generateFromImage:
-                description = "Submit a base64 PNG or JPEG (up to 6 MiB, no data URL) for local image-to-3D. FLiTo appends one object per request while selected. Count defaults to 1. Only Shap-E supports 2 or 4. Poll getGenerationStatus."
+                description = "Submit a base64 PNG or JPEG (up to 6 MiB, no data URL) for local image-to-3D. TRELLIS.2 produces one PBR mesh and needs its bundle downloaded plus gated DINOv3 access (HF_TOKEN). For trellis2, pipeline optionally selects 512 (fast draft), 1024 or 1024_cascade for this job only, defaulting to the studio TRELLIS.2 settings; 1536_cascade is not offered (unvalidated). FLiTo appends one object per request while selected. Count defaults to 1. Only Shap-E supports 2 or 4. Poll getGenerationStatus."
                 properties = [
-                    "model": ["type": "string", "enum": ["shapE", "tripoSR", "flito"]],
+                    "model": ["type": "string", "enum": ["shapE", "tripoSR", "trellis2", "flito"]],
                     "imageBase64": ["type": "string", "minLength": 4, "maxLength": 8388608],
-                    "count": ["type": "integer", "enum": [1, 2, 4], "default": 1]
+                    "count": ["type": "integer", "enum": [1, 2, 4], "default": 1],
+                    "pipeline": ["type": "string", "enum": ["512", "1024", "1024_cascade"]]
                 ]
             case .generateEntity, .generateBatch:
                 description = "Start a Shap-E text job with studio settings. Returns jobId and entityIds. Batch count is 2 or 4 variations of one prompt."
@@ -87,6 +100,28 @@ extension StudioMCPServer {
             case .getExportStatus:
                 description = "Get export status and local output path when complete."
                 properties = ["jobId": id]
+            case .applyRig:
+                description = "Replace the Metal timeline with a SpatialRig definition (nodes with id, optional parent, rest, joint, socket or asset). Bind every asset node ID to a distinct Gaussian UUID or visible unpinned mesh UUID in Combined view. Z up, XYZW rotations."
+                properties = ["definition": ["type":"object","required":["nodes"],"properties":["nodes":["type":"array","items":["type":"object"],"maxItems":128]]],
+                              "bindings": ["type":"object","additionalProperties":id]]
+            case .getRig: description = "Read the loaded definition, UUID bindings, current parents, pose and world transforms."
+            case .getPose: description = "Read sampled joint coordinates and world transforms."
+            case .setJoint:
+                description = "Freeze playback and set one joint's values in axis order, radians or scene units."
+                properties = ["node": ["type":"string"], "values": ["type":"array","items":["type":"number"],"minItems":1,"maxItems":3]]
+            case .setPose:
+                description = "Freeze playback and replace pose with {joints:{node:[values]}}. Omitted joints reset."
+                properties = ["pose":["type":"object","required":["joints"],"properties":["joints":["type":"object"]]]]
+            case .attachEntity:
+                description = "Freeze playback and snap a free rig root to a named socket. Optional local offset has translation, XYZW rotation and scale."
+                properties = ["node":["type":"string"],"socket":["type":"string"],"offset":["type":"object"]]
+            case .detachEntity:
+                description = "Freeze playback and release a rig node at its current world transform."
+                properties = ["node":["type":"string"]]
+            case .applyRigClip:
+                description = "Load a SpatialRig clip with loop boolean and keys [{time,pose}], starting at zero. Up to 32 keys can include attachment {action:attach,node,socket,offset} or {action:detach,node}. Align the prop first. Use the animation playback controls."
+                properties = ["clip":["type":"object","required":["keys","loop"],"properties":["keys":["type":"array","items":["type":"object"],"maxItems":512],"loop":["type":"boolean"]]]]
+            case .removeRig: description = "Clear rig and restore unmodified viewport placements."
             case .applyAnimation:
                 description = "Replace the Metal viewport clip and start unless Reduce Motion is enabled. Gaussian tracks use relative XYZ translation, unit wxyz rotation, [uniform scale], or [afterburner intensity] after setAfterburners. Times in seconds. Camera keys use [yaw degrees,pitch degrees,zoom]. Parents link child and parent Gaussian IDs."
                 let key: JSON = ["type": "object", "required": ["time","value"], "additionalProperties": false,
@@ -173,6 +208,7 @@ extension StudioMCPServer {
         }
 
         var requiredKeys: Set<String> {
+            if self == .attachEntity { return ["node","socket"] }
             if self == .applyAnimation { return ["name","duration","loop","tracks"] }
             if self == .setSceneEffects { return [] }
             if self == .setGaussianEnvironment || self == .setGenerationSettings { return [] }
@@ -221,7 +257,8 @@ extension StudioMCPServer {
         case "tools/list":
             var tools = Tool.allCases
             #if !HYBRID_ANIMATION
-            tools.removeAll { [.applyAnimation, .listAnimations, .playAnimation, .pauseAnimation, .seekAnimation,
+            tools.removeAll { [.applyRig, .getRig, .getPose, .setJoint, .setPose, .attachEntity, .detachEntity, .applyRigClip, .removeRig,
+                               .applyAnimation, .listAnimations, .playAnimation, .pauseAnimation, .seekAnimation,
                                .setPlaybackSpeed, .removeAnimation].contains($0) }
             #endif
             return reply("result", ["tools": tools.map(\.definition)])
@@ -289,7 +326,7 @@ extension StudioMCPServer {
             guard allowImageGeneration else { throw Failure("Enable image generation in the MCP panel") }
             guard let model = appModel, !model.isDirectorBusy, !studio.busy,
                   FLiToStudio.isAvailable else { throw Failure("FLiTo unavailable or busy") }
-            guard args["model"] as? String == "flito", args["count"] == nil || number(args["count"]) == 1,
+            guard args["model"] as? String == "flito", args["pipeline"] == nil, args["count"] == nil || number(args["count"]) == 1,
                   let encoded = args["imageBase64"] as? String, (4...8388608).contains(encoded.utf8.count),
                   encoded.utf8.count.isMultiple(of: 4) else { throw Failure("Expected one FLiTo PNG or JPEG") }
             let job = UUID(), entity = UUID()
@@ -362,7 +399,8 @@ extension StudioMCPServer {
                 scene.objects[index] = object
             case .duplicateEntity:
                 object = .init(id: UUID(), source: object.source, position: object.position, scale: object.scale,
-                               nozzles: object.nozzles, plume: object.plume, localBounds: object.localBounds)
+                               nozzles: object.nozzles, plume: object.plume, localBounds: object.localBounds,
+                               cloud: object.cloud)
                 scene.objects.append(object)
             default:
                 scene.objects.remove(at: index)
@@ -478,12 +516,10 @@ extension StudioMCPServer {
                  "splatCount": object.source.count, "nozzles": object.nozzles.map(xyz), "plume": xyz(object.plume)]
             } ?? []
             if studio.combinedView {
-                let pinned = coordinator?.pending.map { owner in
-                    Set(owner.pins.compactMap(\.recordID)).union(owner.records.filter { $0.pinID != nil }.map(\.id))
-                } ?? []
+                let pinned = studio.pinnedMeshIDs
                 for mesh in studio.visibleMeshes {
                     entities.append(["id": mesh.id.uuidString, "kind": "mesh", "position": xyz(mesh.anchor),
-                                     "scale": mesh.scale, "pinned": pinned.contains(mesh.id)])
+                                     "scale": mesh.scale, "pinned": pinned?.contains(mesh.id) ?? true])
                 }
             }
             state["entities"] = entities
@@ -547,10 +583,68 @@ extension StudioMCPServer {
         }
     }
 
+    private func viewportSize(_ studio: FLiToStudio, mode: String, resize: JSON?) throws -> JSON {
+        let canvas = studio.usesMetal ? studio.canvas : nil
+        let view: NSView? = studio.usesMetal ? canvas : coordinator?.scnView
+        guard let view, let window = view.window, !view.isHiddenOrHasHiddenAncestor,
+              canvas == nil || canvas?.combinedView == studio.combinedView else {
+            throw Failure("Wait for the active viewport to appear")
+        }
+        func pixels() -> CGSize {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return canvas?.drawableSize ?? view.convertToBacking(view.bounds).size
+        }
+        let current = pixels()
+        guard current.width > 0, current.height > 0 else { throw Failure("Viewport has no drawable area") }
+        let scale = window.backingScaleFactor
+        func report(_ size: CGSize) throws -> JSON {
+            try text(["viewport": mode, "width": Int(size.width.rounded()),
+                      "height": Int(size.height.rounded()), "backingScale": scale])
+        }
+        guard let resize else { return try report(current) }
+        func dimension(_ key: String) throws -> CGFloat {
+            guard let n = resize[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  let value = Int(exactly: n.doubleValue), (1...16384).contains(value) else {
+                throw Failure("Expected integer \(key) in 1...16384 pixels")
+            }
+            return CGFloat(value)
+        }
+        let target = try CGSize(width: dimension("width"), height: dimension("height"))
+        if current == target { return try report(current) }
+        guard !requestingScene, !capturingSplats, !studio.busy, coordinator?.isManipulatingScene != true,
+              window.styleMask.contains(.resizable), !window.styleMask.contains(.fullScreen),
+              !window.inLiveResize, !window.isMiniaturized, window.attachedSheet == nil,
+              let screen = window.screen else { throw Failure("Use an idle, resizable window outside full screen") }
+
+        // Preserve the title bar and current sidebar by applying only the canvas delta.
+        let original = window.frame
+        var frame = original
+        frame.size.width += (target.width - current.width) / scale
+        frame.size.height += (target.height - current.height) / scale
+        let visible = screen.visibleFrame
+        guard frame.width >= window.minSize.width, frame.height >= window.minSize.height,
+              frame.width <= min(window.maxSize.width, visible.width),
+              frame.height <= min(window.maxSize.height, visible.height) else {
+            throw Failure("Requested viewport cannot fit this window and screen. Try hiding the sidebar or another size.")
+        }
+        frame.origin.x = min(max(original.minX, visible.minX), visible.maxX - frame.width)
+        frame.origin.y = min(max(original.maxY - frame.height, visible.minY), visible.maxY - frame.height)
+        window.setFrame(frame, display: true, animate: false)
+        let actual = pixels()
+        guard view.window === window, actual == target else {
+            window.setFrame(original, display: true, animate: false)
+            throw Failure("Layout could not provide the exact pixel size. Restored the previous window frame.")
+        }
+        return try report(actual)
+    }
+
     private func studioControl(_ tool: Tool, _ args: JSON) throws -> JSON {
         guard let studio = splats else { throw Failure("Studio unavailable") }
         let metal = studio.usesMetal
         let viewport = studio.combinedView ? "combined" : (metal ? "flito" : "sceneKit")
+        if tool == .getViewportSize || tool == .resizeViewport {
+            return try viewportSize(studio, mode: viewport, resize: tool == .resizeViewport ? args : nil)
+        }
         if tool == .getRendererStats {
             let probe = metal ? metalProbe : meshProbe
             let counts = !metal || studio.combinedView ? coordinator?.visibleMeshStats() : nil
@@ -564,8 +658,8 @@ extension StudioMCPServer {
         }
 
         guard let model = appModel else { throw Failure("Generation unavailable") }
-        let active: MLX3DBackend = studio.isSelected ? .flito : model.generationModel
-        func settings(_ backend: MLX3DBackend) -> JSON {
+        let active: AppGenerationModel = studio.isSelected ? .flito : model.generationModel
+        func settings(_ backend: AppGenerationModel) -> JSON {
             switch backend {
             case .flito: return ["removeBackground": studio.cutout]
             case .shapE:
@@ -577,6 +671,8 @@ extension StudioMCPServer {
                 return ["gridSize": t.gridSize, "queryBatchSize": t.queryBatchSize, "usesGPU": t.usesGPU,
                         "imageSide": t.imageSide, "foregroundPercent": t.foregroundPercent,
                         "backgroundPercent": t.backgroundPercent, "threshold": t.threshold]
+            case .trellis2:
+                return ["pipeline": model.trellisSettings.pipeline, "seed": model.seed]
             }
         }
         let busy = requestingScene || capturingSplats || studio.busy || model.isDirectorBusy ||
@@ -584,7 +680,7 @@ extension StudioMCPServer {
         if tool == .getRendererCapabilities {
             let permissions = ["text": allowGeneration, "image": allowImageGeneration,
                                "screenshots": allowScreenshots, "export": allowExport]
-            let models = ["shapE", "tripoSR"] + (FLiToStudio.isAvailable ? ["flito"] : [])
+            let models = ["shapE", "tripoSR", "trellis2"] + (FLiToStudio.isAvailable ? ["flito"] : [])
             return try text(["models": models, "model": active.rawValue, "settings": settings(active),
                              "permissions": permissions, "busy": busy, "viewport": viewport,
                              "up": metal ? "Z" : "Y", "combinedView": studio.combinedView,
@@ -592,9 +688,9 @@ extension StudioMCPServer {
                              "environments": GaussianEnvironment.World.allCases.map(\.rawValue)])
         }
         guard !busy else { throw Failure("Wait for the studio to become idle") }
-        let target: MLX3DBackend
+        let target: AppGenerationModel
         if tool == .selectGenerationModel {
-            guard let raw = args["model"] as? String, let backend = MLX3DBackend(rawValue: raw),
+            guard let raw = args["model"] as? String, let backend = AppGenerationModel(rawValue: raw),
                   backend != .flito || FLiToStudio.isAvailable else { throw Failure("Unsupported model") }
             target = backend
         } else { target = active }
@@ -609,7 +705,7 @@ extension StudioMCPServer {
         return try text(["model": target.rawValue, "settings": settings(target)])
     }
 
-    private func patchSettings(_ args: JSON, current: JSON, backend: MLX3DBackend,
+    private func patchSettings(_ args: JSON, current: JSON, backend: AppGenerationModel,
                                model: AppModel, studio: FLiToStudio) throws {
         guard !args.isEmpty else { throw Failure("Supply at least one setting") }
         let schema = Tool.settingSchema
@@ -650,8 +746,93 @@ extension StudioMCPServer {
             if let value = args["backgroundPercent"] as? Int { t.backgroundPercent = value }
             if let value = args["threshold"] as? Int { t.threshold = value }
             model.tripoSettings = t
+        case .trellis2:
+            if let value = args["seed"] as? Int { model.seed = value }
         }
     }
+
+    #if HYBRID_ANIMATION
+    private func rigControl(_ tool: Tool, _ args: JSON) throws -> JSON {
+        guard let studio = splats, studio.usesMetal else { throw Failure("Select FLiTo or combined view") }
+        let objects = studio.result?.objects ?? []
+        let meshes = studio.visibleMeshes
+        studio.invalidateMissingRigMeshes(meshes)
+        let read = tool == .getRig || tool == .getPose
+        guard read || (!studio.busy && !requestingScene && !capturingSplats) else {
+            throw Failure("Wait for an idle Metal viewport")
+        }
+        let now = CACurrentMediaTime()
+        func decode<T: Decodable>(_ value: Any?) throws -> T {
+            guard let value else { throw Failure("Missing rig data") }
+            let data = try JSONSerialization.data(withJSONObject: value)
+            guard data.count <= 512_000 else { throw Failure("Rig data exceeds 512 KB") }
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+        func json<T: Encodable>(_ value: T) throws -> Any {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+        }
+        var rig: StudioRig
+        if tool == .applyRig {
+            rig = try StudioRig(definition: decode(args["definition"]), bindings: decode(args["bindings"]),
+                                objects: objects, meshes: studio.rigMeshes(meshes))
+        } else {
+            guard let animation = studio.animation, let current = animation.rig else {
+                if tool == .getRig { return try text(["loaded": false]) }
+                throw Failure("Load a rig first")
+            }
+            rig = current
+            let t = animation.time(at: now)
+            if tool == .removeRig {
+                studio.animation = nil
+                studio.canvas?.animateTracks = false
+                studio.canvas?.needsDisplay = true
+                return try text(["loaded": false])
+            }
+            rig.scene = try current.evaluated(at: t)
+            if read {
+                var info: JSON = ["loaded": true, "pose": try json(rig.scene.pose), "time": t,
+                                  "world": try json(rig.scene.world), "playing": animation.playing]
+                if tool == .getRig {
+                    let nodes = rig.scene.definition.nodes
+                    var parents: [String: String] = [:]
+                    for node in nodes { parents[node.id] = rig.scene.parent(of: node.id) }
+                    info["parents"] = parents
+                    info["definition"] = try json(rig.scene.definition)
+                    info["bindings"] = try json(rig.bindings)
+                }
+                return try text(info)
+            }
+            // Freeze the current frame so a manual edit never jumps back to frame zero.
+            rig.player = nil
+            let node = args["node"] as? String ?? ""
+            switch tool {
+            case .setJoint: try rig.scene.setJoint(node, values: decode(args["values"]))
+            case .setPose: try rig.scene.apply(decode(args["pose"]))
+            case .attachEntity:
+                guard let socket = args["socket"] as? String else { throw Failure("Expected socket name") }
+                let offset: SpatialRig.Transform = try args["offset"].map { try decode($0) } ?? .init()
+                try rig.scene.attach(node, to: socket, offset: offset)
+            case .detachEntity: try rig.scene.detach(node)
+            case .applyRigClip:
+                let clip: AnimationClip = try decode(args["clip"])
+                guard clip.keys.count <= 512, clip.keys.filter({ $0.attachment != nil }).count <= 32,
+                      let last = clip.keys.last, last.time <= 120 else {
+                    throw Failure("Expected up to 512 keys, 32 attachment events and 120 seconds")
+                }
+                rig.player = try AnimationPlayer(clip, scene: rig.scene)
+            default: throw Failure("Unsupported rig command")
+            }
+        }
+        var next = StudioAnimation(rig: rig, objects: objects)
+        let first = try rig.evaluated(at: 0)
+        if rig.player != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { next.play(at: now) }
+        let response = try text(["loaded": true, "pose": try json(first.pose), "playing": next.playing])
+        studio.animation = next
+        studio.canvas?.animateTracks = next.playing
+        studio.canvas?.needsDisplay = true
+        return response
+    }
+    #endif
 
     private func animationControl(_ tool: Tool, _ args: JSON) throws -> JSON {
         guard let studio = splats, studio.usesMetal else { throw Failure("Select FLiTo or combined view") }
@@ -671,6 +852,7 @@ extension StudioMCPServer {
             guard var animation = studio.animation else { throw Failure("No animation loaded") }
             switch tool {
             case .playAnimation:
+                guard animation.clip.duration > 0 else { throw Failure("Load a rig clip first") }
                 guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { throw Failure("Reduce Motion enabled. Use seekAnimation.") }
                 animation.play(at: now)
             case .pauseAnimation: animation.pause(at: now)
@@ -701,13 +883,20 @@ extension StudioMCPServer {
 
     private func execute(_ tool: Tool, _ args: JSON) async throws -> JSON {
         switch tool {
+        case .applyRig, .getRig, .getPose, .setJoint, .setPose, .attachEntity, .detachEntity, .applyRigClip, .removeRig:
+            #if HYBRID_ANIMATION
+            do { return try rigControl(tool, args) }
+            catch let error as RigError { throw Failure("Invalid rig: \(error)") }
+            #else
+            throw Failure("Rig tools require Mesquette-Dev")
+            #endif
         case .applyAnimation, .listAnimations, .playAnimation, .pauseAnimation, .seekAnimation, .setPlaybackSpeed, .removeAnimation:
             #if HYBRID_ANIMATION
             return try animationControl(tool, args)
             #else
             throw Failure("Animation requires the HybridMetal range API in Mesquette-Dev")
             #endif
-        case .getRendererStats, .getRendererCapabilities, .selectGenerationModel, .setGenerationSettings:
+        case .getViewportSize, .resizeViewport, .getRendererStats, .getRendererCapabilities, .selectGenerationModel, .setGenerationSettings:
             return try studioControl(tool, args)
         default: break
         }
@@ -961,13 +1150,27 @@ extension StudioMCPServer {
             var params = model.currentParamsSnapshot(forText: true)
             params.batchSize = 1
             if imageJob {
-                guard let backend = args["model"] as? String, ["shapE", "tripoSR"].contains(backend),
+                guard let backend = args["model"] as? String, ["shapE", "tripoSR", "trellis2"].contains(backend),
                       let encoded = args["imageBase64"] as? String,
                       (4...8388608).contains(encoded.utf8.count), encoded.utf8.count.isMultiple(of: 4)
-                else { throw Failure("Expected shapE or tripoSR and a base64 PNG or JPEG") }
+                else { throw Failure("Expected shapE, tripoSR or trellis2 and a base64 PNG or JPEG") }
                 image = encoded
                 params.inputMode = "image"
-                if backend == "tripoSR" {
+                if backend != "trellis2", args["pipeline"] != nil {
+                    throw Failure("pipeline only applies to trellis2")
+                }
+                if backend == "trellis2" {
+                    prompt = "TRELLIS.2 image to 3D"
+                    var settings = model.trellisSettings
+                    if let rawPipeline = args["pipeline"] {
+                        guard let pipeline = rawPipeline as? String,
+                              ["512", "1024", "1024_cascade"].contains(pipeline)
+                        else { throw Failure("pipeline must be 512, 1024 or 1024_cascade") }
+                        settings.pipeline = pipeline
+                    }
+                    params.trellisSettings = settings
+                    params.enableLivePartials = false
+                } else if backend == "tripoSR" {
                     prompt = "TripoSR image to 3D"
                     let settings = model.tripoSettings
                     params.tripoSettings = settings
@@ -986,7 +1189,7 @@ extension StudioMCPServer {
                 prompt = text
             }
             if let value = args["count"] {
-                let allowed = params.tripoSettings != nil ? [1] : (imageJob ? [1, 2, 4] : [2, 4])
+                let allowed = params.tripoSettings != nil || params.trellisSettings != nil ? [1] : (imageJob ? [1, 2, 4] : [2, 4])
                 guard number(value) != nil, let count = value as? Int, allowed.contains(count)
                 else { throw Failure("Allowed counts: \(allowed)") }
                 params.batchSize = count

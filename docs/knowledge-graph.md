@@ -48,6 +48,7 @@ Mac, iPhone, iPad and visionOS share image settings for Shap-E and image-only Tr
 14. **TripoSR is image-only.** The model picker forces image input; text prompts, Compile, and pin scenes always run on Shap-E. TripoSR single-image generation goes through `MLX3DSession` (mlx-3d-runtime-swift) and must be fed `ImageBackgroundRemoval.foregroundCutout` (alpha crop + adjustable square padding, 85% fill by default) — never the white Shap-E composite, which TripoSR meshes as a slab. Vision masks are Float32 (`L00f`) on current OSes.
 15. **Mac MCP is opt-in.** Explicit entity edits affect only unpinned viewport nodes. Preserve source geometry, history exports and pin ownership. Require separate permissions for screenshots, Shap-E text generation, image generation and local viewport exports. Only a local New Scene confirmation can clear history and pins.
 16. **FLiTo is image-only.** Its Mac window owns a temporary Gaussian result and exports PLY separately from mesh history, pins and mesh export.
+17. **TRELLIS.2 is image-only, and DINOv3 is never redistributed.** TRELLIS.2 runs through the externally registered `TRELLIS2Provider` (trellis.2-mlx-swift 0.2.0) on `MLX3DSession`; text prompts, Compile, and pin scenes always run on Shap-E. The Q8 weights bundle downloads from `signalNotNoise/trellis2-mlx`; the DINOv3 conditioner is Meta-gated and downloads per user from `facebook/dinov3-vitl16-pretrain-lvd1689m` with their own approved account token (`HF_TOKEN`). Without access, generation fails with instructions, not a network error.
 
 ---
 
@@ -72,7 +73,7 @@ MesquetteTests/            unit tests (macOS + visionOS; run on macOS)
 (no Vendor/ — runtimes are remote SwiftPM packages: mlx-3d-runtime-swift, shap-e-mlx-swift, triposr-mlx-swift, flito-mlx-swift)
 ```
 
-The project resolves remote Swift packages HybridMetal 0.1.0, MLX3DRuntime 0.3.0, ShapERuntime 0.4.0, TripoSR 0.2.0, FLiToRuntime 0.1.0 and MLX Swift 0.33.1. Keep runtime fixes upstream.
+The project resolves remote Swift packages HybridMetal 0.2.0, MLX3DRuntime 0.6.0, ShapERuntime 0.4.0, TripoSR 0.2.0, FLiToRuntime 0.1.1, TRELLIS2 0.2.0 and MLX Swift 0.33.1. Keep runtime fixes upstream.
 
 ---
 
@@ -130,6 +131,12 @@ flowchart LR
   TripoSettings --> Store
   Store --> TripoSR
   TripoSR --> Rec
+  Store -->|photo only| TRELLIS2
+  TRELLIS2 -->|Y-up table preview and bounds| Rec
+  Store -->|validated source and optional Metal streams| PreparedMaterialMesh
+  PreparedMaterialMesh --> Rec
+  PreparedMaterialMesh -->|interactive LOD| GaussianViewport
+  Rec -->|history USDZ| MeshExporter
   DC --> Tag
   DC --> Def
   DC --> DS
@@ -148,7 +155,11 @@ flowchart LR
 
 ### Combined viewport on Mac
 
+`FLiToStudioTests.testCombinedMaterialResponse` compares rendered pixels for metallic, roughness and emission changes through the app’s material bridge. It checks capture and interactive output using the development packages. `testTrellisOpaquePixelsInBlendMaterialKeepNearestSurface` verifies occlusion from both sides of a single blend mesh. See [MCP profiling guidance](MCP.md) for the distinct SceneKit render and Metal presentation counters.
+
 [HybridMetal](https://github.com/signalnotnoise/hybrid-metal-swift) is an independent Swift package. It owns the shader bundle, Metal pipeline, camera math, surfaces and environment values. The app converts runtime arrays into GaussianCloud, implements TriangleGeometry on SceneKit geometry, and maps nodes into Z-up instances. UI, generation, permissions, MCP, capture encoding and export stay in the app. Run `swift test --package-path ../hybrid-metal-swift` for the standalone renderer tests.
+
+With `HYBRID_LOD`, the Mac combined viewport uses HybridMetal's adaptive interactive LOD policy. Paused canvases redraw when background levels become available. Captures request full detail. `PreparedMaterialMesh` shares preview geometry bytes and preserves authored material streams for simplification. The development renderer also consumes material factors, alpha modes, texture channels and per-face assignments. Meshes without PBR keep their existing shader.
 
 The Model section and MCP `setCombinedView` switch display independently of the generator. The hidden SceneKit coordinator keeps applying history and owns mesh placement. Visible originals and viewport copies become Metal triangles with their existing vertex colors and transforms. The basis maps SceneKit [x,y,z] to [z,x,y]. Pin bindings and source records stay intact.
 
@@ -166,7 +177,7 @@ Earth defaults to dry ground and 18:00. The inspector and `setGaussianEnvironmen
 
 Metal estimates normals from the shortest rotated splat axis and reduces directional shading for ambiguous shapes. The half-resolution pass projects shadows onto dry surfaces or mirrors splats for water. Only water feathers low splats. Sky alone skips the second pass. Interactive lighting refreshes at five-minute simulated intervals during the two-minute cycle, reusing the cached layers between changes. These effects leave source arrays, scene bounds and PLY exports unchanged.
 
-The preview camera starts on +X and orbits around FLiTo’s vertical Z axis. Each object keeps its original splats. The preview and combined PLY apply the same Z-up translations and uniform scales. Before merging, estimate the incremental preview or PLY peak against the remaining device budget. Rejection preserves the previous preview.
+The preview camera starts on +X and orbits around FLiTo’s vertical Z axis. Each object keeps its original splats. The preview and combined PLY apply the same Z-up translations and uniform scales. Before merging, estimate the incremental preview or PLY peak against the remaining device budget. Both builds budget for secondary projection and sort buffers used by HybridMetal reflections. Rejection preserves the previous preview.
 
 ```mermaid
 flowchart LR
@@ -195,6 +206,7 @@ flowchart LR
   SceneEffectsPass --> SceneEffects
   GaussianViewport --> ExhaustPass --> ExhaustShaders
   GaussianRenderer --> GaussianShaders[Gaussian.metal]
+  StudioMCPTools --> StudioRig --> StudioAnimation --> GaussianViewport
   GaussianShaders --> GaussianViewport
   GaussianViewport -->|Metal presentation timestamps| ViewportStats
   SplatPreview --> GaussianPLY
@@ -303,7 +315,9 @@ Do not silently treat this as the pin path. Rewriting only `DirectorSystemPrompt
 | Load | `GenerationSessionStore` actor over `MLX3DSession`. macOS caps the MLX buffer cache at 256 MiB, serializes Shap-E GPU loading with FLiTo after independent weight resolution and evicts FLiTo before clearing the cache on every exit. iOS evicts the previous backend on Shap-E/TripoSR switches. Failed Shap-E load clears task and cached bundle (`shapELoadEpoch`) so retry re-resolves |
 | GPU | `MLXForegroundGPU` binds Metal on main after the app is active |
 | Preview | `RuntimeLaunchContext.isXcodePreview` skips MLX (PreviewShell abort) |
-| Export | USDZ packages a meter-based USDA root and binary USD mesh with 64-byte alignment. Colored meshes also bind a PNG diffuse texture via padded barycentric tiles in `TriangleColorAtlas`. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
+| TRELLIS.2 quality | Preview selects `512`, Standard (initial) selects `1024`, High selects `1024_cascade`. The studio picker can override the preset. MCP `generateFromImage` can override the pipeline for a single TRELLIS.2 record without changing studio settings. |
+| TRELLIS.2 materials | The project enables `MLX_PBR` and `HYBRID_LOD` with released packages. Convert native TRELLIS.2 positions and normals from Z up to Y up for preview and compute bounds in table space. The source mesh remains native for export. SceneKit previews linear RGB, alpha, metallic and roughness for a single vertex material. History USDZ uses the original mesh through `MeshExport.writeUSDZ` with Y up. Combined Metal uses the same PBR materials for interactive LOD and full-detail captures. visionOS and viewport snapshots retain their color-only paths. |
+| Export | Legacy USDZ packages a meter-based USDA root and binary USD mesh with 64-byte alignment. Colored meshes also bind a PNG diffuse texture via padded barycentric tiles in `TriangleColorAtlas`. OBJ writes `.obj`+`.mtl`, share/save a **ZIP** of both |
 | Indices | `MeshExporter.validatedFaceIndices` shared with `ShapEMeshAdapter` (visionOS). No trapping `UInt32(v)` |
 | Logging | `os.Logger` only (categories: `place`, `image`, `generate`, `mesh-adapter`, `immersive`); no `print` in app sources, prompt fragments `.private` |
 
@@ -327,7 +341,7 @@ Table axes: **+X right, +Z toward the user**, Y up. Pin Y is height above the ta
 
 In Mesquette-Dev, applyAnimation replaces one validated clip with optional orbit keys and acyclic Gaussian formation links. Canvas samples transforms, camera, water and exhaust at the clip time. In either build, setSceneEffects configures atmospheric overlays and emitters. A shared 33-sample history reconstructs trails when seeking. SceneEffectsPass caches a half-width, half-height premultiplied texture for cloud and fog integration, rounding odd dimensions up. FLiToStudioTests covers resizing and returning to haze alone. The Metal pass bilinearly upsamples the layer and composites after geometry without a depth buffer. Contiguous ranges share a global sort. The dev renderer combines local splat arrays once on topology changes. Placement updates GPU transforms and base bounds without rebuilding. Animated interactive frames can reuse stationary projections and quarter-resolution water reflections for up to two extra frames. Captures retain full detail. Base bounds, water level, pin bindings and exports stay fixed. See [timeline controls](MCP.md#gaussian-timeline).
 
-The 32 standard and seven development [MCP tools](MCP.md#generator-and-renderer-controls) include read-only `getRendererCapabilities` and `getRendererStats`. Visible mesh and triangle totals come from the coordinator, Gaussian counts from the active Metal preview, and app memory from the process footprint. With the HUD hidden, the listener samples recent frames passively. Stale FPS is null. The sidebar button beside the speedometer hides and restores the Create panel in SceneKit, FLiTo and combined views.
+The 35 standard and sixteen development [MCP tools](MCP.md#generator-and-renderer-controls) include read-only `getRendererCapabilities` and `getRendererStats`. `getViewportSize` reads live Metal drawable or SceneKit backing pixels. `resizeViewport` sizes the owning Mac window around its current sidebar and verifies the result, restoring the frame on mismatch. `StudioMCPTests.testViewportPixelSizing` covers both views and invalid requests. Visible mesh and triangle totals come from the coordinator, Gaussian counts from the active Metal preview, and app memory from the process footprint. With the HUD hidden, the listener samples recent frames passively. Stale FPS is null. The sidebar button beside the speedometer hides and restores the Create panel in SceneKit, FLiTo and combined views.
 
 `selectGenerationModel` follows the local picker. `setGenerationSettings` validates the full patch against the selected backend before applying it. Both require an idle studio and generation permission. Image access is required for image-only models and background removal. These commands preserve combined mode and leave the separate job, capture and export permission checks in place.
 
@@ -335,7 +349,7 @@ SceneKitStudio offsets the mesh child from its raw geometry bounds, keeping the 
 
 With a single studio sharing AppModel history, the createScene tool asks the Mac user to save the visible scene as USDZ, discard it or cancel. Empty viewports omit Save. Only local approval and successful completion of any requested save retire the coordinator, undo history, pins and generation records. MacContentView rebuilds the viewport in place using sceneID. Poll getScene for newSceneStatus.
 
-The popover wraps permission and error messages, displays a selectable loopback URL with an ungrouped port number, and lets the user opt into writing the active session token (`0600`, in-place) to a chosen gitignored `token.txt` file via an app-scoped security bookmark (`StudioMCPTokenFile`), truncating it on stop only if that listener reached readiness.
+The popover wraps permission and error messages, displays a selectable loopback URL with an ungrouped port number, and lets the user opt into writing the active session token (`0600`, in-place) to the app container’s `Application Support/Mesquette/MCP/token.txt` (`StudioMCPTokenFile`). Copy path provides the absolute location. Only a ready listener clears it on stop. External bookmarks are ignored and require fresh opt-in to the new location. StudioMCPTests authenticates via the saved file in isolated Application Support and checks rotation, permissions, link refusal and cleanup.
 
 Mesh job status and cancellation follow the job ID and original permissions across viewport switches. Suspended SceneKit views ignore undo, redo and pin scrolling. Camera lock changes preserve unpinned viewport edits until the mesh or recorded placement changes.
 
@@ -347,9 +361,9 @@ flowchart LR
   StudioMCPTools -->|Passive FPS and memory| ViewportStats
   StudioMCPTools -->|Permitted mesh selection and settings| AppModel
   StudioMCPTools -->|Environment, permitted sequential images and scene edits| FLiToStudio
-  StudioMCPTools -->|Orbit, reset, permitted single and four-view PNG| GaussianViewport
+  StudioMCPTools -->|Viewport sizing, orbit, reset, permitted single and four-view PNG| GaussianViewport
   StudioMCPTools -->|Permitted PLY| SplatPreview
-  StudioMCPTools -->|Camera and undoable edits| Mac3DPreviewCoordinator
+  StudioMCPTools -->|Viewport sizing, camera and undoable edits| Mac3DPreviewCoordinator
   StudioMCPTools -->|Locally confirmed New Scene| AppModel
   StudioMCPTools -->|Bounds| SceneKitStudio
   StudioMCPTools -->|Opt-in text and image jobs| ContentViewModel
@@ -380,7 +394,7 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
 | `DirectorLayoutEngineTests` | `packRecords` by pinID, locked pins, fills expand (non-pin path only) |
 | `DirectorSessionTests` | stamp does not leak scale/material onto unmatched prompts |
 | `DirectorSplitPolicyTests` | prompts: no posing, height split, fills never grow on pins |
-| `MeshExporterTests` | face index validation, OBJ+MTL ZIP, colored USDZ round trip with centroid and edge samples |
+| `MeshExporterTests` | face index validation, OBJ+MTL ZIP, colored USDZ round trip with centroid and edge samples, `testTrellisPreviewUsesTableBasisWithoutChangingOtherProviders`, development-only `testTrellisMaterialPreviewAndUSDZ` for vertex materials and validation and `testMetalLODReceivesAuthoredAttributesWithoutInventingColor` for optional Metal streams, `testMetalMaterialSubsetsAndTextureChannels` for mapped materials |
 | `StudioCameraTests` | orbit pitch, walk |
 | `ViewportStatsTests` | Metal HUD activation and return to on-demand drawing, FPS sliding window, `phys_footprint` RAM reader, visible mesh/triangle counts, HUD formatting |
 | `DirectorCompiledPromptTests` | normalize, drop cobbles, 6-cap |
@@ -427,21 +441,22 @@ iOS/IPadContentView.swift (IPadContentView) — keyboard Done for prompts and se
 iOS/IPhoneContentView.swift (IPhoneContentView) — separate keyboard toolbar in Parameters, collapse clears prompt focus
 iOS/IPadChatPanelView.swift (PhotoModelPicker)
 iOS/PhotoImportControls.swift (PhotoImportControls, SinglePhotoPicker)
-GenerationRecord.swift (TripoSettings)
+GenerationRecord.swift (TripoSettings, PreparedMaterialMesh)
 macOS/MacContentView.swift
 macOS/MacChatPanelView.swift
 macOS/FLiToStudio.swift (FLiToStudio, StudioEnvironmentControls, FLiToControls, SplatPreview, SplatPreview.Object)
 macOS/GaussianRenderer.swift (GaussianViewport, Canvas, SceneKit and runtime adapters)
+macOS/StudioRig.swift (StudioRig)
 macOS/StudioAnimation.swift (StudioAnimation, Clip, Track, Key, Channel, Easing, Pose, Link for formation parenting and camera timelines)
 macOS/SceneEffects.swift (SceneEffects, Emitter, Kind, SceneEffectsPass for bounded weather and Gaussian emitters)
 macOS/SceneEffects.metal (SceneEffectsShaders, FXCamera, FXVertex)
 macOS/ExhaustPass.swift (ExhaustPass, emissive setAfterburners viewport and screenshot pass for local Gaussian nozzles)
 macOS/Exhaust.metal (ExhaustShaders, time-varying exhaust)
-hybrid-metal-swift@0.1.0/Package.swift (HybridMetal)
-hybrid-metal-swift@0.1.0/Sources/HybridMetal/GaussianRenderer.swift (GaussianRenderer, GaussianRenderer.Mesh, GaussianRenderer.Buffers)
-hybrid-metal-swift@0.1.0/Sources/HybridMetal/Scene.swift (GaussianCloud, TriangleGeometry, TriangleData, GaussianEnvironment, GaussianEnvironment.World, HybridMetal.Surface)
-hybrid-metal-swift@0.1.0/Sources/HybridMetal/Gaussian.metal (GaussianShaders)
-hybrid-metal-swift@0.1.0/Tests/HybridMetalTests/RenderingTests.swift (RenderingTests)
+hybrid-metal-swift@0.2.0/Package.swift (HybridMetal)
+hybrid-metal-swift@0.2.0/Sources/HybridMetal/GaussianRenderer.swift (GaussianRenderer, GaussianRenderer.Mesh, GaussianRenderer.Buffers)
+hybrid-metal-swift@0.2.0/Sources/HybridMetal/Scene.swift (GaussianCloud, TriangleGeometry, TriangleData, GaussianEnvironment, GaussianEnvironment.World, HybridMetal.Surface)
+hybrid-metal-swift@0.2.0/Sources/HybridMetal/Gaussian.metal (GaussianShaders)
+hybrid-metal-swift@0.2.0/Tests/HybridMetalTests/RenderingTests.swift (RenderingTests)
 ../MesquetteTests/FLiToStudioTests.swift
 macOS/Mac3DPreviewView.swift
 macOS/SceneKitStudio.swift
@@ -464,3 +479,7 @@ scripts/check-knowledge-graph.sh
 ```
 
 `scripts/install-git-hooks.sh` once per clone so `git commit` runs that check. Do not leave a TODO. The commit should not exist without the graph update.
+
+### SpatialRig playback
+
+The local sibling SpatialRig package evaluates a bounded joint hierarchy. Mac development MCP binds asset node IDs to distinct Gaussian UUIDs or visible unpinned mesh UUIDs in Combined view. A single rig can bind both. The Metal canvas composes each mesh instance matrix around its placement anchor while keeping base framing fixed. Losing visibility, becoming pinned or leaving Combined view invalidates a mesh rig. StudioMCPTests verifies timed attachment, release and backward seeking through getRig. SpatialRig validates the pickup alignment and preserves release transforms. StudioAnimation owns the clock and samples world transforms for HybridMetal ranges and emitter history. Rig and ordinary clips replace each other. Removal restores base placement. SceneKit node transforms, pins and source exports are unaffected. FLiToStudioTests.testCombinedMeshRigPlayback covers mesh-only seek and restore, pin rejection, mixed bindings and hidden targets. StudioMCPTests exercises attachment, limits and seeking. FLiToStudioTests compares rendered frames before and after removal.

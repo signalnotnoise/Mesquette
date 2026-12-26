@@ -41,7 +41,8 @@ A pre-commit hook runs the same check (`scripts/install-git-hooks.sh` once per c
 - **Do not** override tagging height with `looksAirborne`.
 - **Do not** add an LLM repair loop or mesh-vision evaluator.
 - **Do not** treat Compile (`DirectorSystemPrompt.text`) as the Generate-at-pins path.
-- **Do not** route text prompts or pin scenes to TripoSR. It is image-to-3D only; the model picker forces image mode and pin routing stays on Shap-E.
+- **Do not** route text prompts or pin scenes to TripoSR or TRELLIS.2. Both are image-to-3D only; the model picker forces image mode and pin routing stays on Shap-E.
+- **Do not** bundle or redistribute DINOv3 weights. TRELLIS.2's conditioner is Meta-gated: each user downloads it from `facebook/dinov3-vitl16-pretrain-lvd1689m` with their own approved Hugging Face account (`HF_TOKEN`). The published `signalNotNoise/trellis2-mlx` bundle deliberately excludes it.
 - **Do not** route text or pins to FLiTo. Keep Gaussian results separate from mesh records and mesh export.
 
 ## Target & Directory Boundaries

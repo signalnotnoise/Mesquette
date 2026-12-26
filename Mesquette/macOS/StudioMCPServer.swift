@@ -3,39 +3,41 @@ import AppKit
 import Darwin
 import Network
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Persists an opt-in, user-selected token file via an app-scoped security bookmark
-/// and writes/truncates in place with `0600` permissions so file-level bookmarks keep working.
+/// The user opts into a fixed, private destination inside the app container.
+/// Persist only the preference, never the session token or a sandbox bookmark.
 final class StudioMCPTokenFile {
-    private static let bookmarkKey = "mesquette.mcp.tokenFileBookmark"
-    private static let pathKey = "mesquette.mcp.tokenFilePath"
-
+    private static let enabledKey = "mesquette.mcp.writeApplicationSupportToken"
     private let defaults: UserDefaults
-    private var directURL: URL?
+    private let directory: URL
+    private var url: URL { directory.appendingPathComponent("token.txt") }
 
-    init(defaults: UserDefaults = .standard, directURL: URL? = nil) {
+    init(defaults: UserDefaults = .standard, supportDirectory: URL = .applicationSupportDirectory) {
         self.defaults = defaults
-        self.directURL = directURL
+        directory = supportDirectory.appendingPathComponent("Mesquette/MCP", isDirectory: true)
     }
 
-    var hasDestination: Bool {
-        directURL != nil || defaults.data(forKey: Self.bookmarkKey) != nil
-    }
+    var hasDestination: Bool { defaults.bool(forKey: Self.enabledKey) }
+    var displayPath: String? { hasDestination ? url.path : nil }
 
-    var displayPath: String? {
-        if let directURL { return (directURL.path as NSString).abbreviatingWithTildeInPath }
-        return defaults.string(forKey: Self.pathKey).map { ($0 as NSString).abbreviatingWithTildeInPath }
-    }
-
-    static func writeInPlace(_ contents: String, to url: URL) throws {
-        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+    private func writeInPlace(_ contents: String) throws {
+        let flags = O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        let fd = Darwin.open(url.path, contents.isEmpty ? flags : flags | O_CREAT, 0o600)
         guard fd >= 0 else {
+            if contents.isEmpty && errno == ENOENT { return }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         defer { Darwin.close(fd) }
 
-        guard Darwin.fchmod(fd, 0o600) == 0 else {
+        // Check the opened inode before truncation, including when clearing on stop.
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_nlink == 1 else {
+            throw POSIXError(.EPERM)
+        }
+        guard Darwin.fchmod(fd, 0o600) == 0, Darwin.ftruncate(fd, 0) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
 
@@ -49,71 +51,34 @@ final class StudioMCPTokenFile {
                     if errno == EINTR { continue }
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
+                guard written > 0 else { throw POSIXError(.EIO) }
                 offset += written
             }
         }
     }
 
-    static func clearInPlace(at url: URL) throws {
-        try writeInPlace("", to: url)
-    }
-
-    func configure(url: URL, activeToken: String?) throws {
-        // File must exist on disk before creating a security-scoped bookmark.
-        try Self.writeInPlace(activeToken.map { "\($0)\n" } ?? "", to: url)
-        let data = try url.bookmarkData(
-            options: .withSecurityScope,
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
-        )
-        directURL = nil
-        defaults.set(data, forKey: Self.bookmarkKey)
-        defaults.set(url.path, forKey: Self.pathKey)
-    }
-
-    private func withResolvedURL(_ body: (URL) throws -> Void) throws {
-        if let directURL {
-            try body(directURL)
-            return
-        }
-        guard let data = defaults.data(forKey: Self.bookmarkKey) else { return }
-        var isStale = false
-        let url = try URL(
-            resolvingBookmarkData: data,
-            options: .withSecurityScope,
-            relativeTo: nil,
-            bookmarkDataIsStale: &isStale
-        )
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        try body(url)
-        if isStale {
-            // Best-effort refresh for stale bookmark; next start retries if needed.
-            if let refreshed = try? url.bookmarkData(
-                options: .withSecurityScope,
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            ) {
-                defaults.set(refreshed, forKey: Self.bookmarkKey)
-                defaults.set(url.path, forKey: Self.pathKey)
-            }
-        }
+    func enable(token: String) throws {
+        try write(token: token)
+        defaults.set(true, forKey: Self.enabledKey)
+        // Retire the old selection without opening or modifying an external file.
+        defaults.removeObject(forKey: "mesquette.mcp.tokenFileBookmark")
+        defaults.removeObject(forKey: "mesquette.mcp.tokenFilePath")
     }
 
     func write(token: String) throws {
-        try withResolvedURL { try Self.writeInPlace("\(token)\n", to: $0) }
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        try writeInPlace("\(token)\n")
     }
 
     func clear() throws {
-        try withResolvedURL { try Self.clearInPlace(at: $0) }
+        try writeInPlace("")
     }
 
-    func forget() {
-        // Clearing before forgetting an already-removed or inaccessible file is disposable.
-        try? clear()
-        directURL = nil
-        defaults.removeObject(forKey: Self.bookmarkKey)
-        defaults.removeObject(forKey: Self.pathKey)
+    func forget() throws {
+        defaults.removeObject(forKey: Self.enabledKey)
+        try clear()
     }
 }
 
@@ -236,10 +201,10 @@ final class StudioMCPServer {
         clients.removeAll()
     }
 
-    func configureTokenFile(at url: URL) {
+    func enableTokenFile() {
+        guard port != nil, !token.isEmpty else { return }
         do {
-            let active = (port != nil && !token.isEmpty) ? token : nil
-            try tokenFile.configure(url: url, activeToken: active)
+            try tokenFile.enable(token: token)
             tokenFileDisplayPath = tokenFile.displayPath
             tokenFileError = nil
         } catch {
@@ -248,16 +213,21 @@ final class StudioMCPServer {
     }
 
     func forgetTokenFile() {
-        tokenFile.forget()
+        guard port != nil, tokenFile.hasDestination else { return }
         tokenFileDisplayPath = nil
-        tokenFileError = nil
+        do {
+            try tokenFile.forget()
+            tokenFileError = nil
+        } catch {
+            tokenFileError = "Writing disabled. Couldn’t clear token file. Turn off MCP to revoke the token. \(error.localizedDescription)"
+        }
     }
 
     private func syncTokenFile(token: String) {
+        tokenFileDisplayPath = tokenFile.displayPath
         guard tokenFile.hasDestination else { return }
         do {
             try tokenFile.write(token: token)
-            tokenFileDisplayPath = tokenFile.displayPath
             tokenFileError = nil
         } catch {
             tokenFileError = "Couldn’t write token file: \(error.localizedDescription)"
@@ -382,15 +352,18 @@ struct StudioMCPControl: View {
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                             HStack(spacing: 8) {
-                                Button("Change file…") { pickTokenFile() }
+                                Button("Copy path") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(path, forType: .string)
+                                }
                                 Button("Stop writing") { server.forgetTokenFile() }
                             }
                             .controlSize(.small)
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 4) {
-                            Button("Write token.txt…") { pickTokenFile() }
-                            Text("Writes the session token to a file you choose (0600) while MCP is on and clears it on stop.")
+                            Button("Write token.txt") { server.enableTokenFile() }
+                            Text("Saves the token in Mesquette’s private Application Support folder while MCP is on and clears it on stop.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -417,18 +390,6 @@ struct StudioMCPControl: View {
             .padding()
             .frame(width: 310)
             .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func pickTokenFile() {
-        let panel = NSSavePanel()
-        panel.title = "Choose MCP Token File"
-        panel.message = "Mesquette writes the active session token here while local MCP control is on and clears it on stop."
-        panel.nameFieldStringValue = "token.txt"
-        panel.allowedContentTypes = [.plainText]
-        panel.canCreateDirectories = false
-        if panel.runModal() == .OK, let url = panel.url {
-            server.configureTokenFile(at: url)
         }
     }
 }

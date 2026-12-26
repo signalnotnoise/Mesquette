@@ -4,10 +4,18 @@ import MLX3DRuntime
 struct GenerateButtonView: View {
     @Bindable var appModel: AppModel
     let action: () -> Void
+
+    private var title: String {
+        switch appModel.generationModel {
+        case .tripoSR: "Generate with TripoSR"
+        case .trellis2: "Generate with TRELLIS.2"
+        default: "Generate 3D Model"
+        }
+    }
     
     var body: some View {
         Button(action: action) {
-            Text(appModel.generationModel == .tripoSR ? "Generate with TripoSR" : "Generate 3D Model")
+            Text(title)
                 .font(.title2)
                 .fontWeight(.semibold)
                 .padding(.horizontal, 40)

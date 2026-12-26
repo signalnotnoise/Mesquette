@@ -1,4 +1,15 @@
 import XCTest
+import MLX3DRuntime
+import struct MLX3DRuntime.Mesh
+#if MLX_PBR
+#if os(macOS) && HYBRID_LOD
+import AppKit
+import HybridMetal
+#endif
+#if os(macOS) || os(iOS)
+import SceneKit
+#endif
+#endif
 import ImageIO
 import ShapERuntime
 import ModelIO
@@ -6,6 +17,118 @@ import RealityKit
 @testable import Mesquette
 
 final class MeshExporterTests: XCTestCase {
+
+    func testTrellisPreviewUsesTableBasisWithoutChangingOtherProviders() throws {
+        let source = Mesh(positions: [1,2,3, -4,5,6, 7,-8,9], faces: [0,1,2])
+        let table = try GenerationSessionStore.prepareTrellisMesh(source).preview
+        XCTAssertEqual(try table.vertices.float32Values(), [1,3,-2, -4,6,-5, 7,9,8])
+        XCTAssertEqual(table.bbox.minCorner, [-4,3,-5])
+        XCTAssertEqual(table.bbox.maxCorner, [7,9,8])
+        let legacy = GenerationSessionStore.meshResult(from: source)
+        XCTAssertEqual(table.faces.data, legacy.faces.data)
+        XCTAssertEqual(try legacy.vertices.float32Values(), source.positions)
+    }
+
+    #if MLX_PBR && os(macOS) && HYBRID_LOD
+    func testMetalMaterialSubsetsAndTextureChannels() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32))
+        for x in 0..<2 {
+            for y in 0..<2 { bitmap.setColor(.init(red: 1, green: 0.5, blue: 0, alpha: 0.7), atX: x, y: y) }
+        }
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let mapped = PBRMaterial(
+            alphaMode: .mask(cutoff: 0.4), baseColorFactor: [1,0.8,0.6],
+            opacityFactor: 0.7, metallicFactor: 0.8, roughnessFactor: 0.3,
+            emissiveFactor: [1,2,3], occlusionStrength: 0.5, normalScale: 0.2,
+            baseColorMap: 0, metallicMap: .init(0,.b), roughnessMap: .init(0,.g),
+            opacityMap: .init(0,.a), normalMap: 0, occlusionMap: .init(0,.r), emissiveMap: 0)
+        let source = Mesh(positions: [0,0,0, 1,0,0, 1,1,0, 0,1,0], faces: [0,1,2, 2,3,0],
+            pbr: MeshPBR(materials: [.init(), mapped], uvs: .vertex([0,0, 1,0, 1,1, 0,1]),
+                         textures: [png], faceMaterials: [1,0]))
+        let result = try GenerationSessionStore.prepareTrellisMesh(source)
+        let triangles = try XCTUnwrap(result.materialMesh?.triangles)
+        XCTAssertTrue(triangles.isPBR)
+        XCTAssertEqual(triangles.textures, [png])
+        XCTAssertEqual(triangles.materials, [TriangleMaterial(), TriangleMaterial(
+            alphaMode: .mask(cutoff: 0.4), baseColorFactor: [1,0.8,0.6],
+            opacityFactor: 0.7, metallicFactor: 0.8, roughnessFactor: 0.3,
+            emissiveFactor: [1,2,3], occlusionStrength: 0.5, normalScale: 0.2,
+            baseColorMap: 0, metallicMap: .init(0,.b), roughnessMap: .init(0,.g),
+            opacityMap: .init(0,.a), normalMap: 0, occlusionMap: .init(0,.r), emissiveMap: 0)])
+        XCTAssertEqual(triangles.materialIDs, source.pbr?.faceMaterials?.withUnsafeBytes { Data($0) })
+    }
+
+    func testMetalLODReceivesAuthoredAttributesWithoutInventingColor() throws {
+        let uv: [Float] = [0,0, 1,0, 0,1]
+        let source = Mesh(positions: [0,0,0, 1,0,0, 0,1,0], faces: [0,1,2],
+                          pbr: MeshPBR(occlusion: [0,0.5,1], emissive: [1,0,0, 0,1,0, 0,0,2],
+                                       normals: [0,0,1, 0,0,1, 0,0,1], uvs: .faceVarying(uv),
+                                       faceMaterials: [0]))
+        let result = try GenerationSessionStore.prepareTrellisMesh(source)
+        let triangles = try XCTUnwrap(result.materialMesh?.triangles)
+        XCTAssertNil(triangles.colors)
+        XCTAssertNil(triangles.opacity)
+        XCTAssertNil(triangles.metallic)
+        XCTAssertNil(triangles.roughness)
+        XCTAssertEqual(triangles.uvs, .faceVarying(uv.withUnsafeBytes { Data($0) }))
+        let tableNormals = try XCTUnwrap(triangles.normals).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        XCTAssertEqual(tableNormals, [0,1,0, 0,1,0, 0,1,0])
+        XCTAssertEqual(triangles.positions, result.preview.vertices.data)
+        XCTAssertEqual(result.materialMesh?.source, source)
+        XCTAssertEqual(triangles.materialIDs, source.pbr?.faceMaterials?.withUnsafeBytes { Data($0) })
+        XCTAssertEqual(triangles.occlusion, source.pbr?.occlusion?.withUnsafeBytes { Data($0) })
+        XCTAssertEqual(triangles.emissive, source.pbr?.emissive?.withUnsafeBytes { Data($0) })
+    }
+    #endif
+
+    #if MLX_PBR
+    @MainActor
+    func testTrellisMaterialPreviewAndUSDZ() async throws {
+        var source = Mesh(positions: [0,0,0, 1,0,0, 0,1,0], faces: [0,1,2],
+                          vertexColors: [0.5,0,0, 0,1,0, 0,0,1])
+        let plain = try GenerationSessionStore.prepareTrellisMesh(source)
+        XCTAssertNil(plain.materialMesh)
+        XCTAssertEqual(try plain.preview.vertexChannels?["RGBA"]?.float32Values().first, 0.5)
+        source.pbr = MeshPBR(materials: [.init(alphaMode: .blend)],
+                             metallic: [1,0,0.25], roughness: [0,0.75,1], opacity: [0.4,1,1])
+        let result = try GenerationSessionStore.prepareTrellisMesh(source)
+        XCTAssertEqual(result.materialMesh?.source, source)
+        let channels = try XCTUnwrap(result.preview.vertexChannels)
+        let rgba = try XCTUnwrap(channels["RGBA"]).float32Values()
+        XCTAssertEqual(rgba[0], 0.214041, accuracy: 0.00001)
+        XCTAssertEqual(rgba[3], 0.4)
+        XCTAssertEqual(try channels["metallicRoughness"]?.float32Values(), [1,0,0,0.75,0.25,1])
+        #if os(macOS) || os(iOS)
+        let geometry = try XCTUnwrap(SceneKitStudio.makeGeometry(from: result.preview, shadingMode: .flat))
+        XCTAssertEqual(geometry.firstMaterial?.lightingModel, .physicallyBased)
+        XCTAssertEqual(geometry.sources(for: .texcoord).first?.vectorCount, 3)
+        #if os(macOS) && HYBRID_LOD
+        geometry.preparedTriangles = result.materialMesh?.triangles
+        let data = try geometry.triangleData()
+        XCTAssertTrue(data === result.materialMesh?.triangles)
+        XCTAssertEqual(data.materials?.first?.alphaMode, .blend)
+        XCTAssertNil(data.uvs)
+        XCTAssertEqual(data.metallic, source.pbr?.metallic?.withUnsafeBytes { Data($0) })
+        XCTAssertEqual(data.roughness, source.pbr?.roughness?.withUnsafeBytes { Data($0) })
+        XCTAssertEqual(data.opacity, source.pbr?.opacity?.withUnsafeBytes { Data($0) })
+        XCTAssertEqual(data.colors?.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }, 0.5)
+        #endif
+        #endif
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".usdz")
+        try await Task.detached {
+            try MeshExporter.export(result.preview, materialMesh: result.materialMesh?.source, to: url)
+        }.value
+        addTeardownBlock { try FileManager.default.removeItem(at: url) }
+        let archive = try Data(contentsOf: url)
+        for name in [#"upAxis = "Y""#, "UsdPreviewSurface", "primvars:metallic", "primvars:roughness", "primvars:displayOpacity"] {
+            XCTAssertNotNil(archive.range(of: Data(name.utf8)), name)
+        }
+        source.pbr?.roughness = [1]
+        XCTAssertThrowsError(try GenerationSessionStore.prepareTrellisMesh(source))
+    }
+    #endif
 
     @MainActor
     func testUSDZExport() async throws {

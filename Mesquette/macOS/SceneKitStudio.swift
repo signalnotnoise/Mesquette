@@ -60,10 +60,43 @@ enum SceneKitStudio {
             hasColors = true
         }
 
+        if let normals = mesh.vertexChannels?["normal"], normals.elementCount == vertexCount * 3 {
+            sources.append(SCNGeometrySource(data: normals.data, semantic: .normal,
+                vectorCount: vertexCount, usesFloatComponents: true, componentsPerVector: 3,
+                bytesPerComponent: 4, dataOffset: 0, dataStride: 12))
+        }
+        let mr = mesh.vertexChannels?["metallicRoughness"]
+        if let mr, mr.elementCount == vertexCount * 2 {
+            sources.append(SCNGeometrySource(data: mr.data, semantic: .texcoord,
+                vectorCount: vertexCount, usesFloatComponents: true, componentsPerVector: 2,
+                bytesPerComponent: 4, dataOffset: 0, dataStride: 8))
+        }
         let geometry = SCNGeometry(sources: sources, elements: [element])
         let mat = SCNMaterial()
         mat.isDoubleSided = true
-        mat.lightingModel = .phong
+        if mr?.elementCount == vertexCount * 2, let ramp = materialRamp {
+            mat.lightingModel = .physicallyBased
+            #if os(macOS)
+            mat.diffuse.contents = NSColor.white
+            #else
+            mat.diffuse.contents = UIColor.white
+            #endif
+            // A two-texel linear ramp samples the interpolated scalar exactly.
+            // Use U for metallic and V for roughness, sampling between texel centers.
+            for property in [mat.metalness, mat.roughness] {
+                property.contents = ramp
+                property.minificationFilter = .linear
+                property.magnificationFilter = .linear
+                property.mipFilter = .none
+                var transform = SCNMatrix4Identity
+                transform.m11 = property === mat.metalness ? 0.5 : 0
+                transform.m21 = property === mat.roughness ? 0.5 : 0
+                transform.m41 = 0.25
+                property.contentsTransform = transform
+            }
+        } else {
+            mat.lightingModel = .phong
+        }
         mat.locksAmbientWithDiffuse = true
         if shadingMode == .flat {
             mat.shaderModifiers = [.surface: flatShaderModifier]
@@ -79,6 +112,14 @@ enum SceneKitStudio {
         geometry.materials = [mat]
         return geometry
     }
+
+    private static let materialRamp: CGImage? = {
+        guard let space = CGColorSpace(name: CGColorSpace.linearGray),
+              let provider = CGDataProvider(data: Data([0, 255]) as CFData) else { return nil }
+        return CGImage(width: 2, height: 1, bitsPerComponent: 8, bitsPerPixel: 8,
+                       bytesPerRow: 2, space: space, bitmapInfo: CGBitmapInfo(rawValue: 0),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }()
 
     static func install(in scene: SCNScene) {
         let floor = SCNPlane(width: 12, height: 12)

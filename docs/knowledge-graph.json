@@ -1,6 +1,6 @@
 {
   "schema": "mesquette.knowledge-graph.v1",
-  "generated": "2026-12-22",
+  "generated": "2026-12-26",
   "branch": "feature/mesh-gaussian-parity",
   "product": {
     "name": "Mesquette",
@@ -10,240 +10,1258 @@
     "purpose": "On-device scene ideation: Foundation Models split a brief, Shap-E text300m sculpts one closed mesh per pin or part."
   },
   "packages": [
-    { "id": "HybridMetal", "kind": "remote", "url": "https://github.com/signalnotnoise/hybrid-metal-swift", "pinned": "0.1.0" },
-    { "id": "FLiToRuntime", "kind": "remote", "url": "https://github.com/signalnotnoise/flito-mlx-swift", "pinned": "0.1.0" },
-    { "id": "mlx-swift", "pinned": "0.33.1", "kind": "remote", "url": "https://github.com/ml-explore/mlx-swift" },
-    { "id": "ShapERuntime", "kind": "remote-package", "path": "(SwiftPM) shap-e-mlx-swift", "url": "https://github.com/signalnotnoise/shap-e-mlx-swift", "pinned": "0.4.0" },
-    { "id": "MLX3DRuntime", "kind": "remote-package", "path": "(SwiftPM) mlx-3d-runtime-swift", "url": "https://github.com/signalnotnoise/mlx-3d-runtime-swift", "pinned": "0.3.0" },
-    { "id": "RealityKitContent", "kind": "local", "path": "Packages/RealityKitContent" }
+    {
+      "id": "HybridMetal",
+      "kind": "remote",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift",
+      "pinned": "0.2.0"
+    },
+    {
+      "id": "FLiToRuntime",
+      "kind": "remote",
+      "url": "https://github.com/signalnotnoise/flito-mlx-swift",
+      "pinned": "0.1.1"
+    },
+    {
+      "id": "mlx-swift",
+      "pinned": "0.33.1",
+      "kind": "remote",
+      "url": "https://github.com/ml-explore/mlx-swift"
+    },
+    {
+      "id": "ShapERuntime",
+      "kind": "remote-package",
+      "path": "(SwiftPM) shap-e-mlx-swift",
+      "url": "https://github.com/signalnotnoise/shap-e-mlx-swift",
+      "pinned": "0.4.0"
+    },
+    {
+      "id": "MLX3DRuntime",
+      "kind": "remote-package",
+      "path": "(SwiftPM) mlx-3d-runtime-swift",
+      "url": "https://github.com/signalnotnoise/mlx-3d-runtime-swift",
+      "pinned": "0.6.0"
+    },
+    {
+      "id": "RealityKitContent",
+      "kind": "local",
+      "path": "Packages/RealityKitContent"
+    },
+    {
+      "id": "TRELLIS2",
+      "kind": "remote-package",
+      "path": "(SwiftPM) trellis.2-mlx-swift",
+      "url": "https://github.com/signalnotnoise/trellis.2-mlx-swift",
+      "pinned": "0.2.0"
+    }
   ],
   "invariants": [
-    { "id": "flito-splats", "text": "Mac FLiTo accepts images only. Its temporary Gaussian snapshot and PLY export stay outside mesh history and pins." },
-    { "id": "local-mcp", "text": "Mac MCP is opt-in per studio, with separate screenshot, Shap-E text generation, image generation and local export permissions. Unpinned viewport edits preserve history, source meshes and pins. New Scene requires a single studio and local confirmation before clearing records and pins." },
-    { "id": "pins-are-queue", "text": "Generate fills empty pins only. Retry is same prompt + new seed, not a re-plan." },
-    { "id": "no-pose", "text": "Do not LLM-pose or lock-rotate meshes. Plant at pin; keep Shap-E rotation. Pin y is height." },
-    { "id": "no-rewrite-english", "text": "Do not sanitize or clip the user scene. Strip only CAD/8K/photorealistic/highly detailed." },
-    { "id": "no-whole-scene-prompt", "text": "Never paste the full scene into a per-object Shap-E prompt." },
-    { "id": "extras-opt-in", "text": "Leftover pins stay empty unless Extra props slider > 0. Invalid extras are skipped, not generic fallbacks." },
-    { "id": "pack-by-pinID", "text": "packRecords locks placement by record.pinID. Do not map record i to pin i when pinID is set." },
-    { "id": "trust-height", "text": "Tagging floor/airborne wins over looksAirborne." },
-    { "id": "identity-phrase", "text": "Object identity is inventory UUID + normalized full phrase, not shortObjectTitle last word." },
-    { "id": "ground-not-mesh", "text": "Ground/sea/grass/sky are never meshes. Named forest/meadow patches are one closed mound; pin refit does not expand fills." },
-    { "id": "two-fm-jobs", "text": "contentTagging = named objects + height. default model = leftover extras. Compile is a separate entry point." },
-    { "id": "no-agent-loop", "text": "No until-complete loop. No LLM vision-evaluate of meshes." },
-    { "id": "load-retry", "text": "Failed GenerationSessionStore shapELoadTask must be cleared so Generate can retry." },
-    { "id": "pin-ownership", "text": "Pin.recordID and record.pinID stay in sync. Unbind only if the pin still belongs to that record." },
-    { "id": "triposr-image-only", "text": "TripoSR is image-to-3D only. Mac, iOS and visionOS pickers force image mode. Each platform retains the source photo for cutout and creates one output record; text, Compile, and pin scenes always run on Shap-E." }
+    {
+      "id": "flito-splats",
+      "text": "Mac FLiTo accepts images only. Its temporary Gaussian snapshot and PLY export stay outside mesh history and pins."
+    },
+    {
+      "id": "local-mcp",
+      "text": "Mac MCP is opt-in per studio, with separate screenshot, Shap-E text generation, image generation and local export permissions. Unpinned viewport edits preserve history, source meshes and pins. New Scene requires a single studio and local confirmation before clearing records and pins."
+    },
+    {
+      "id": "pins-are-queue",
+      "text": "Generate fills empty pins only. Retry is same prompt + new seed, not a re-plan."
+    },
+    {
+      "id": "no-pose",
+      "text": "Do not LLM-pose or lock-rotate meshes. Plant at pin; keep Shap-E rotation. Pin y is height."
+    },
+    {
+      "id": "no-rewrite-english",
+      "text": "Do not sanitize or clip the user scene. Strip only CAD/8K/photorealistic/highly detailed."
+    },
+    {
+      "id": "no-whole-scene-prompt",
+      "text": "Never paste the full scene into a per-object Shap-E prompt."
+    },
+    {
+      "id": "extras-opt-in",
+      "text": "Leftover pins stay empty unless Extra props slider > 0. Invalid extras are skipped, not generic fallbacks."
+    },
+    {
+      "id": "pack-by-pinID",
+      "text": "packRecords locks placement by record.pinID. Do not map record i to pin i when pinID is set."
+    },
+    {
+      "id": "trust-height",
+      "text": "Tagging floor/airborne wins over looksAirborne."
+    },
+    {
+      "id": "identity-phrase",
+      "text": "Object identity is inventory UUID + normalized full phrase, not shortObjectTitle last word."
+    },
+    {
+      "id": "ground-not-mesh",
+      "text": "Ground/sea/grass/sky are never meshes. Named forest/meadow patches are one closed mound; pin refit does not expand fills."
+    },
+    {
+      "id": "two-fm-jobs",
+      "text": "contentTagging = named objects + height. default model = leftover extras. Compile is a separate entry point."
+    },
+    {
+      "id": "no-agent-loop",
+      "text": "No until-complete loop. No LLM vision-evaluate of meshes."
+    },
+    {
+      "id": "load-retry",
+      "text": "Failed GenerationSessionStore shapELoadTask must be cleared so Generate can retry."
+    },
+    {
+      "id": "pin-ownership",
+      "text": "Pin.recordID and record.pinID stay in sync. Unbind only if the pin still belongs to that record."
+    },
+    {
+      "id": "triposr-image-only",
+      "text": "TripoSR is image-to-3D only. Mac, iOS and visionOS pickers force image mode. Each platform retains the source photo for cutout and creates one output record; text, Compile, and pin scenes always run on Shap-E."
+    },
+    {
+      "id": "trellis2-image-only-gated-dino",
+      "text": "TRELLIS.2 is image-to-3D only and goes through the externally registered TRELLIS2Provider, never text or pins (always Shap-E). Its Q8 bundle downloads from signalNotNoise/trellis2-mlx; the DINOv3 conditioner is Meta-gated, is never redistributed, and downloads per user with their own approved HF token (HF_TOKEN)."
+    }
   ],
   "nodes": [
-    { "id": "HybridMetal", "type": "package", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Package.swift", "summary": "Standalone Metal renderer without third-party dependencies." },
-    { "id": "GaussianCloud", "type": "model", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/Scene.swift", "summary": "Validates Gaussian attribute lengths and SH degree." },
-    { "id": "TriangleGeometry", "type": "model", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/Scene.swift", "summary": "Stable geometry identity and lazy buffer source." },
-    { "id": "TriangleData", "type": "model", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/Scene.swift", "summary": "Validated packed positions, triangle indices and optional colors." },
-    { "id": "RenderingTests", "type": "test", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Tests/HybridMetalTests/RenderingTests.swift", "summary": "Public API tests for mixed depth and malformed input." },
-    { "id": "StudioAnimation", "type": "viewport", "path": "Mesquette/macOS/StudioAnimation.swift", "summary": "Dev workspace only. Clip, Track, Key, Link, Channel, Easing and Pose sample camera keys, Gaussian formations and exhaust without altering source arrays." },
-    { "id": "SceneEffects", "type": "viewport", "path": "Mesquette/macOS/SceneEffects.swift", "summary": "Weather controls and validated Gaussian emitter settings" },
-    { "id": "SceneEffectsPass", "type": "viewport", "path": "Mesquette/macOS/SceneEffects.swift", "summary": "Composite weather and particles from sampled formation trajectories and orbit keys" },
-    { "id": "SceneEffectsShaders", "type": "shader", "path": "Mesquette/macOS/SceneEffects.metal", "summary": "Half-resolution fog and clouds with bilinear reconstruction, full-resolution haze, lightning and instanced particles" },
-    { "id": "ExhaustPass", "type": "viewport", "path": "Mesquette/macOS/ExhaustPass.swift", "summary": "Projects setAfterburners nozzles from Gaussian objects into the viewport and captures." },
-    { "id": "ExhaustShaders", "type": "shader", "path": "Mesquette/macOS/Exhaust.metal", "summary": "Animated emissive exhaust." },
-    { "id": "GaussianViewport", "type": "ui", "path": "Mesquette/macOS/GaussianRenderer.swift", "summary": "MTKView canvas with orbit, zoom, reset and cancellable off-main screenshot readback and encoding." },
-    { "id": "StudioEnvironmentControls", "type": "ui", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Shared environment controls for mesh, mixed and Gaussian Metal views." },
-    { "id": "GaussianRenderer.Mesh", "type": "viewport", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/GaussianRenderer.swift", "summary": "Triangle instance with Z-up world transform and bounds." },
-    { "id": "GaussianRenderer.Buffers", "type": "viewport", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/GaussianRenderer.swift", "summary": "Metal position, color and triangle index buffers cached per geometry." },
-    { "id": "GaussianRenderer", "type": "viewport", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/GaussianRenderer.swift", "summary": "Metal pipelines, maxBufferLength-checked buffers, Z-up orbit camera, cached foreground and projected shadow or reflection layers and time-of-day lighting, skybox shared by screenshots and indirect Gaussian drawing." },
-    { "id": "GaussianShaders", "type": "viewport", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/Gaussian.metal", "summary": "Draw Earth surfaces only for downward rays from above the plane. Project ground shadows and ellipses, estimate normals and apply directional light, evaluate SH through degree 3, bin depth and blend back to front over Space, Studio, Void or Earth day/night sky with solar and lunar glints, distance haze and animated ripples sampling mirrored splats." },
-    { "id": "MacContentView", "type": "ui", "path": "Mesquette/macOS/MacContentView.swift", "summary": "Retains SceneKit and Metal views, wires passive frame probes and shares the Create panel toggle across viewports." },
-    { "id": "GaussianEnvironment", "type": "model", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/Scene.swift", "summary": "Mac viewport preset and Space lighting, stars, nebula and planet parameters shared by MCP and the inspector." },
-    { "id": "GaussianEnvironment.World", "type": "model", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/Scene.swift", "summary": "Earth, Space, Studio and Void. Only Earth uses a surface and day cycle." },
-    { "id": "HybridMetal.Surface", "type": "model", "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.1.0/Sources/HybridMetal/Scene.swift", "summary": "Ground, grass, sand, water and sky-only environment IDs shared by the inspector, MCP and Metal." },
-    { "id": "FLiToControls", "type": "ui", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Image-only sidebar, surface, light strength, sky time, day cycle, water level and PLY export." },
-    { "id": "FLiToStudio", "type": "state", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Mac photo, optional cutout, pausable environment clock, verified Hugging Face cache and generation controls." },
-    { "id": "GaussianObject", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "SplatPreview.Object contains immutable source arrays, UUID, position, uniform scale, local bounds and exhaust settings." },
-    { "id": "SplatPreview", "type": "viewport", "path": "Mesquette/macOS/FLiToStudio.swift", "summary": "Checks peak memory, caches local bounds and packs local coordinates for the development renderer. Standalone rendering and PLY use baked placements." },
-    { "id": "FLiToStudioTests", "type": "test", "path": "MesquetteTests/FLiToStudioTests.swift", "summary": "Mesh pixels, mixed screenshot, depth reversal and transform cache invalidation, combined switching, screenshot cancellation and image orientation, clock pause and wrap, day/night pixels, Space orbit and planet visibility, Studio and Void pixels, dry shadows and environment controls, skybox orbit, reflected color, ripple animation and waterline rendering, GPU wait cancellation, scene memory budget, routing, missing weights, color and optional real MLX cache policy, cleanup and PLY round trip." },
-    { "id": "StudioMCPServer", "type": "service", "path": "Mesquette/macOS/StudioMCPServer.swift", "summary": "StudioMCPControl wraps permission and error text, shows the verbatim URL for the per-window loopback HTTP listener, and optionally writes/clears a user-selected 0600 token file via StudioMCPTokenFile app-scoped bookmark. Only a ready listener clears the token file on stop." },
-    { "id": "StudioMCPTools", "type": "viewport", "path": "Mesquette/macOS/StudioMCPTools.swift", "summary": "Expose model selection, atomic settings, capabilities and passive renderer stats. Reject environment and orbit changes during Gaussian capture. MCP JSON-RPC, locally confirmed in-place scene reset, viewport-independent job status and cancellation, ViewportPart snapshot exports, scene queries, undoable viewport edits, camera and viewport PNG." },
-    { "id": "StudioMCPTests", "type": "test", "path": "MesquetteTests/StudioMCPTests.swift", "summary": "Isolated transport defaults, MCP model permissions, atomic settings, renderer stats, guide tool and environment schema coverage, authenticated HTTP, New Scene consent, token file 0600 write/clear and error isolation, image upload and model routing, transformed world bounds, replacement and viewport export tests." },
-    { "id": "ViewportStats", "type": "viewport", "path": "Mesquette/macOS/ViewportStats.swift", "summary": "Mac opt-in SwiftUI performance HUD: SceneKit render or Metal presentation FPS, process physical footprint and mesh/triangle or splat counts." },
-    { "id": "ViewportStatsTests", "type": "test", "path": "MesquetteTests/ViewportStatsTests.swift", "summary": "Unit tests for Metal HUD activation, FrameRateTracker, ProcessMemoryReader, snapshot formatting, and visible mesh/triangle counting." },
-    { "id": "Theme", "type": "ui", "path": "Mesquette/Theme.swift", "summary": "Plaster & Pin catalog colors and macOS SceneKit appearance resolution." },
-    { "id": "SplashView", "type": "ui", "path": "Mesquette/SplashView.swift", "summary": "Point-cloud M during load, static mark for Reduce Motion; readiness or Skip opens studio." },
-    { "id": "ImageModelControls", "type": "ui", "path": "Mesquette/Components/ParameterControlsView.swift", "summary": "Shared photo parameters for the selected backend. Mac Debug offers 16384 for Shap-E queries." },
-    { "id": "IPadContentView", "type": "ui", "path": "Mesquette/iOS/IPadContentView.swift", "summary": "iOS layout and shared keyboard dismissal for prompts and seeds. Done or a canvas tap ends editing without submitting." },
-    { "id": "IPhoneContentView", "type": "ui", "path": "Mesquette/iOS/IPhoneContentView.swift", "summary": "Compact panel clears prompt focus on collapse and adds keyboard Done to the Parameters sheet." },
-    { "id": "PhotoImportControls", "type": "ui", "path": "Mesquette/iOS/PhotoImportControls.swift", "summary": "Shared iPhone and iPad import from Photos or security-scoped Files URLs." },
-    { "id": "SinglePhotoPicker", "type": "ui", "path": "Mesquette/iOS/PhotoImportControls.swift", "summary": "PHPicker requests the current image representation for one selection." },
-    { "id": "PhotoModelPicker", "type": "ui", "path": "Mesquette/iOS/IPadChatPanelView.swift", "summary": "iPhone and iPad photo backend selection." },
-    { "id": "TripoSettings", "type": "state", "path": "Mesquette/GenerationRecord.swift", "summary": "TripoSR photo preprocessing and extraction options, saved with each run." },
-    { "id": "TripoSR", "type": "model", "summary": "Single-photo mesh reconstruction through MLX3DSession." },
-    { "id": "AppModel", "type": "state", "path": "Mesquette/AppModel.swift", "summary": "Shared app state: prompt, pins, generationDict, extras budget, pinPlanNote. Shap-E query size defaults and resets to 16384 on Mac Debug, 4096 on Mac Release and 1024 elsewhere." },
-    { "id": "ContentViewModel", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel.swift", "summary": "generateAtPins, generateMesh, generateMeshSet, retryPin, Shap-E and TripoSR jobs with off-main upright image decoding and private error details." },
-    { "id": "ContentViewModelPlanning", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Planning.swift", "summary": "Extension: tag/extras planning with hard timeouts degrading to code cast." },
-    { "id": "ContentViewModelProgress", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Progress.swift", "summary": "Extension: monotonic phase-weighted progress mapping." },
-    { "id": "ContentViewModelPins", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Pins.swift", "summary": "Extension: generateAtPins and retryPin flows." },
-    { "id": "ContentViewModelSet", "type": "orchestrator", "path": "Mesquette/ContentViewViewModel+Set.swift", "summary": "Extension: generateMeshSet and sequential runTextJob." },
-    { "id": "Mac3DPreviewCoordinator", "type": "viewport", "path": "Mesquette/macOS/Mac3DPreviewCoordinator.swift", "summary": "Mac preview gestures, camera tracking, pin drag/retry and undo only while active." },
-    { "id": "DirectorClient", "type": "fm", "path": "Mesquette/Director/DirectorClient.swift", "summary": "Foundation Models sessions; assignmentsMatchingPinIndex." },
-    { "id": "DirectorStaging", "type": "planner", "path": "Mesquette/Director/DirectorStaging.swift", "summary": "Code cast, identity, prompt validation, namedPinJobs." },
-    { "id": "DirectorLayoutEngine", "type": "layout", "path": "Mesquette/Director/DirectorLayoutEngine.swift", "summary": "Slots to meters, AABB fit, packRecords by pinID." },
-    { "id": "DirectorGenerable", "type": "schema", "path": "Mesquette/Director/DirectorGenerable.swift", "summary": "@Generable types for compile, invent, extras, tagging." },
-    { "id": "DirectorSystemPrompt", "type": "prompt", "path": "Mesquette/Director/DirectorSystemPrompt.swift", "summary": "compile text, invent, contentTagText, pinPlanText, scenePinPlanText." },
-    { "id": "DirectorSession", "type": "session", "path": "Mesquette/Director/DirectorSession.swift", "summary": "apply/revert compile; stamp metadata only on prompt match." },
-    { "id": "PlacementPin", "type": "entity", "path": "Mesquette/Director/PlacementPin.swift", "summary": "Clicked table point. y>=0.15 airborne. recordID. max 100." },
-    { "id": "PinAssignment", "type": "entity", "path": "Mesquette/Director/PinAssignment.swift", "summary": "One Shap-E job bound to pinID with inventoryID and route." },
-    { "id": "GenerationRecord", "type": "entity", "path": "Mesquette/GenerationRecord.swift", "summary": "History mesh + pinID + inventoryID + planRoute + offsets." },
-    { "id": "CompiledPrompt", "type": "entity", "path": "Mesquette/Director/CompiledPrompt.swift", "summary": "Compile output; normalized() caps 6 and drops ground-like parts." },
-    { "id": "GenerationSessionStore", "type": "runtime", "path": "Mesquette/GenerationSessionStore.swift", "summary": "Actor over MLX3DSession: Shap-E load epoch/retry, observable download progress, Mesh->MeshResult conversion. macOS limits the MLX buffer cache to 256 MiB. On iOS switching backends evicts the previous ready model." },
-    { "id": "RuntimeAssetLocator", "type": "runtime", "path": "Mesquette/RuntimeAssetLocator.swift", "summary": "Resolution order bundled → Background Assets (team-ID gated; BA traps without one) → HF cache." },
-    { "id": "HFBundleDownloader", "type": "runtime", "path": "Mesquette/HFBundleDownloader.swift", "summary": "Pinned HF snapshots via cancellable parallel fetcher (shap-e-mlx d71f70a, triposr-mlx 17a0c52, flito-mlx dc4841f); HTTP-status + family-coverage gates, SHA-256 verify + stamp." },
-    { "id": "MeshExporter", "type": "export", "path": "Mesquette/MeshExporter.swift", "summary": "OBJ+MTL ZIP, 64-byte-aligned USDA root and USDC mesh with optional padded barycentric PNG base color inside USDZ, validatedFaceIndices." },
-    { "id": "TriangleColorAtlas", "type": "export", "path": "Mesquette/ShapEMeshAdapter.swift", "summary": "Per-face UVs and RGB texture shared by visionOS and colored USDZ export." },
-    { "id": "ShapEMeshAdapter", "type": "viewport", "path": "Mesquette/ShapEMeshAdapter.swift", "summary": "visionOS MeshResult to RealityKit; shares face validation." },
-    { "id": "SceneKitStudio", "type": "viewport", "path": "Mesquette/macOS/SceneKitStudio.swift", "summary": "Offset the mesh child to its floor or airborne anchor before wrapper transforms. Shared macOS and iPad geometry and world bounds." },
-    { "id": "StudioCamera", "type": "viewport", "path": "Mesquette/macOS/StudioCamera.swift", "summary": "Orbit tumble / top / walk. Not arcball." },
-    { "id": "MacChatPanel", "type": "ui", "path": "Mesquette/macOS/MacChatPanelView.swift", "summary": "Create panel; Extra props slider; pinPlanNote." },
-    { "id": "Mac3DPreview", "type": "ui", "path": "Mesquette/macOS/Mac3DPreviewView.swift", "summary": "SceneKit canvas, pin click/drag/retry and unpinned edits preserved across camera locks." },
-    { "id": "FMTagging", "type": "model", "summary": "SystemLanguageModel(useCase: .contentTagging) — named objects + floor/air." },
-    { "id": "FMDefault", "type": "model", "summary": "SystemLanguageModel.default — extras and Compile/Invent." },
-    { "id": "ShapE", "type": "model", "summary": "Shap-E text300m CLIP-conditioned diffusion. One closed volume per prompt." },
-    { "id": "AssetDownloader", "type": "extension", "path": "AssetDownloader/BackgroundDownloadHandler.swift", "summary": "Background Assets StoreDownloaderExtension." }
+    {
+      "id": "HybridMetal",
+      "type": "package",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Package.swift",
+      "summary": "Standalone Metal renderer without third-party dependencies."
+    },
+    {
+      "id": "GaussianCloud",
+      "type": "model",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/Scene.swift",
+      "summary": "Validates Gaussian attribute lengths and SH degree."
+    },
+    {
+      "id": "TriangleGeometry",
+      "type": "model",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/Scene.swift",
+      "summary": "Stable geometry identity and lazy buffer source."
+    },
+    {
+      "id": "TriangleData",
+      "type": "model",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/Scene.swift",
+      "summary": "Validated packed positions, triangle indices and optional colors."
+    },
+    {
+      "id": "RenderingTests",
+      "type": "test",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Tests/HybridMetalTests/RenderingTests.swift",
+      "summary": "Public API tests for mixed depth and malformed input."
+    },
+    {
+      "id": "StudioRig",
+      "type": "viewport",
+      "path": "Mesquette/macOS/StudioRig.swift",
+      "summary": "Mac development adapter sampling timed grasp/release hierarchies and mapping SpatialRig world transforms to Gaussian ranges and visible unpinned Combined mesh instances through one Metal timeline. FLiToStudioTests covers mesh playback, restoration, pin rejection and mixed rigs."
+    },
+    {
+      "id": "StudioAnimation",
+      "type": "viewport",
+      "path": "Mesquette/macOS/StudioAnimation.swift",
+      "summary": "Dev workspace only. Clip, Track, Key, Link, Channel, Easing and Pose sample camera keys, Gaussian formations and exhaust without altering source arrays."
+    },
+    {
+      "id": "SceneEffects",
+      "type": "viewport",
+      "path": "Mesquette/macOS/SceneEffects.swift",
+      "summary": "Weather controls and validated Gaussian emitter settings"
+    },
+    {
+      "id": "SceneEffectsPass",
+      "type": "viewport",
+      "path": "Mesquette/macOS/SceneEffects.swift",
+      "summary": "Composite weather and particles from sampled formation trajectories and orbit keys"
+    },
+    {
+      "id": "SceneEffectsShaders",
+      "type": "shader",
+      "path": "Mesquette/macOS/SceneEffects.metal",
+      "summary": "Half-resolution fog and clouds with bilinear reconstruction, full-resolution haze, lightning and instanced particles"
+    },
+    {
+      "id": "ExhaustPass",
+      "type": "viewport",
+      "path": "Mesquette/macOS/ExhaustPass.swift",
+      "summary": "Projects setAfterburners nozzles from Gaussian objects into the viewport and captures."
+    },
+    {
+      "id": "ExhaustShaders",
+      "type": "shader",
+      "path": "Mesquette/macOS/Exhaust.metal",
+      "summary": "Animated emissive exhaust."
+    },
+    {
+      "id": "GaussianViewport",
+      "type": "ui",
+      "path": "Mesquette/macOS/GaussianRenderer.swift",
+      "summary": "MTKView canvas with orbit, zoom, reset and cancellable off-main screenshot readback and encoding."
+    },
+    {
+      "id": "StudioEnvironmentControls",
+      "type": "ui",
+      "path": "Mesquette/macOS/FLiToStudio.swift",
+      "summary": "Shared environment controls for mesh, mixed and Gaussian Metal views."
+    },
+    {
+      "id": "GaussianRenderer.Mesh",
+      "type": "viewport",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/GaussianRenderer.swift",
+      "summary": "Triangle instance with Z-up world transform and bounds."
+    },
+    {
+      "id": "GaussianRenderer.Buffers",
+      "type": "viewport",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/GaussianRenderer.swift",
+      "summary": "Metal position, color and triangle index buffers cached per geometry."
+    },
+    {
+      "id": "GaussianRenderer",
+      "type": "viewport",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/GaussianRenderer.swift",
+      "summary": "Metal pipelines, maxBufferLength-checked buffers, Z-up orbit camera, cached foreground and projected shadow or reflection layers and time-of-day lighting, skybox shared by screenshots and indirect Gaussian drawing."
+    },
+    {
+      "id": "GaussianShaders",
+      "type": "viewport",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/Gaussian.metal",
+      "summary": "Draw Earth surfaces only for downward rays from above the plane. Project ground shadows and ellipses, estimate normals and apply directional light, evaluate SH through degree 3, bin depth and blend back to front over Space, Studio, Void or Earth day/night sky with solar and lunar glints, distance haze and animated ripples sampling mirrored splats."
+    },
+    {
+      "id": "MacContentView",
+      "type": "ui",
+      "path": "Mesquette/macOS/MacContentView.swift",
+      "summary": "Retains SceneKit and Metal views, wires passive frame probes and shares the Create panel toggle across viewports."
+    },
+    {
+      "id": "GaussianEnvironment",
+      "type": "model",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/Scene.swift",
+      "summary": "Mac viewport preset and Space lighting, stars, nebula and planet parameters shared by MCP and the inspector."
+    },
+    {
+      "id": "GaussianEnvironment.World",
+      "type": "model",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/Scene.swift",
+      "summary": "Earth, Space, Studio and Void. Only Earth uses a surface and day cycle."
+    },
+    {
+      "id": "HybridMetal.Surface",
+      "type": "model",
+      "url": "https://github.com/signalnotnoise/hybrid-metal-swift/blob/0.2.0/Sources/HybridMetal/Scene.swift",
+      "summary": "Ground, grass, sand, water and sky-only environment IDs shared by the inspector, MCP and Metal."
+    },
+    {
+      "id": "FLiToControls",
+      "type": "ui",
+      "path": "Mesquette/macOS/FLiToStudio.swift",
+      "summary": "Image-only sidebar, surface, light strength, sky time, day cycle, water level and PLY export."
+    },
+    {
+      "id": "FLiToStudio",
+      "type": "state",
+      "path": "Mesquette/macOS/FLiToStudio.swift",
+      "summary": "Mac photo, optional cutout, pausable environment clock, verified Hugging Face cache and generation controls."
+    },
+    {
+      "id": "GaussianObject",
+      "type": "viewport",
+      "path": "Mesquette/macOS/FLiToStudio.swift",
+      "summary": "SplatPreview.Object contains immutable source arrays, UUID, position, uniform scale, local bounds and exhaust settings."
+    },
+    {
+      "id": "SplatPreview",
+      "type": "viewport",
+      "path": "Mesquette/macOS/FLiToStudio.swift",
+      "summary": "Checks peak memory including secondary projection and sort buffers in both builds, caches local bounds and packs local coordinates for the development renderer. Standalone rendering and PLY use baked placements."
+    },
+    {
+      "id": "FLiToStudioTests",
+      "type": "test",
+      "path": "MesquetteTests/FLiToStudioTests.swift",
+      "summary": "Mesh pixels, mixed screenshot, depth reversal and transform cache invalidation, combined switching, screenshot cancellation and image orientation, clock pause and wrap, day/night pixels, Space orbit and planet visibility, Studio and Void pixels, dry shadows and environment controls, skybox orbit, reflected color, ripple animation and waterline rendering, GPU wait cancellation, scene memory budget, routing, missing weights, color and optional real MLX cache policy, cleanup and PLY round trip."
+    },
+    {
+      "id": "StudioMCPServer",
+      "type": "service",
+      "path": "Mesquette/macOS/StudioMCPServer.swift",
+      "summary": "StudioMCPControl wraps permission and error text, shows the verbatim URL for the per-window loopback HTTP listener, and optionally writes/clears a private 0600 token file via StudioMCPTokenFile in container Application Support/Mesquette/MCP. Copy path exposes the location. External bookmarks are ignored. Only a ready listener clears the token file on stop."
+    },
+    {
+      "id": "StudioMCPTools",
+      "type": "viewport",
+      "path": "Mesquette/macOS/StudioMCPTools.swift",
+      "summary": "Expose getViewportSize and verified resizeViewport for the active Mac window, model selection (including per-job TRELLIS.2 pipeline 512/1024/1024_cascade on generateFromImage), atomic settings, capabilities and passive renderer stats. Reject environment and orbit changes during Gaussian capture. MCP JSON-RPC, locally confirmed in-place scene reset, viewport-independent job status and cancellation, ViewportPart snapshot exports, scene queries, undoable viewport edits, camera and viewport PNG."
+    },
+    {
+      "id": "StudioMCPTests",
+      "type": "test",
+      "path": "MesquetteTests/StudioMCPTests.swift",
+      "summary": "Isolated transport defaults, MCP model permissions, atomic settings, renderer stats, guide tool and environment schema coverage, authenticated HTTP, New Scene consent, Application Support token authentication, rotation, 0600 write/clear, link refusal and error isolation, image upload and model routing, transformed world bounds, replacement and viewport export tests."
+    },
+    {
+      "id": "ViewportStats",
+      "type": "viewport",
+      "path": "Mesquette/macOS/ViewportStats.swift",
+      "summary": "Mac opt-in SwiftUI performance HUD: SceneKit render or Metal presentation FPS, process physical footprint and mesh/triangle or splat counts."
+    },
+    {
+      "id": "ViewportStatsTests",
+      "type": "test",
+      "path": "MesquetteTests/ViewportStatsTests.swift",
+      "summary": "Unit tests for Metal HUD activation, FrameRateTracker, ProcessMemoryReader, snapshot formatting, and visible mesh/triangle counting."
+    },
+    {
+      "id": "Theme",
+      "type": "ui",
+      "path": "Mesquette/Theme.swift",
+      "summary": "Plaster & Pin catalog colors and macOS SceneKit appearance resolution."
+    },
+    {
+      "id": "SplashView",
+      "type": "ui",
+      "path": "Mesquette/SplashView.swift",
+      "summary": "Point-cloud M during load, static mark for Reduce Motion; readiness or Skip opens studio."
+    },
+    {
+      "id": "ImageModelControls",
+      "type": "ui",
+      "path": "Mesquette/Components/ParameterControlsView.swift",
+      "summary": "Shared photo parameters for the selected backend. Mac Debug offers 16384 for Shap-E queries."
+    },
+    {
+      "id": "IPadContentView",
+      "type": "ui",
+      "path": "Mesquette/iOS/IPadContentView.swift",
+      "summary": "iOS layout and shared keyboard dismissal for prompts and seeds. Done or a canvas tap ends editing without submitting."
+    },
+    {
+      "id": "IPhoneContentView",
+      "type": "ui",
+      "path": "Mesquette/iOS/IPhoneContentView.swift",
+      "summary": "Compact panel clears prompt focus on collapse and adds keyboard Done to the Parameters sheet."
+    },
+    {
+      "id": "PhotoImportControls",
+      "type": "ui",
+      "path": "Mesquette/iOS/PhotoImportControls.swift",
+      "summary": "Shared iPhone and iPad import from Photos or security-scoped Files URLs."
+    },
+    {
+      "id": "SinglePhotoPicker",
+      "type": "ui",
+      "path": "Mesquette/iOS/PhotoImportControls.swift",
+      "summary": "PHPicker requests the current image representation for one selection."
+    },
+    {
+      "id": "PhotoModelPicker",
+      "type": "ui",
+      "path": "Mesquette/iOS/IPadChatPanelView.swift",
+      "summary": "iPhone and iPad photo backend selection."
+    },
+    {
+      "id": "TripoSettings",
+      "type": "state",
+      "path": "Mesquette/GenerationRecord.swift",
+      "summary": "TripoSR photo preprocessing and extraction options, saved with each run."
+    },
+    {
+      "id": "TripoSR",
+      "type": "model",
+      "summary": "Single-photo mesh reconstruction through MLX3DSession."
+    },
+    {
+      "id": "AppModel",
+      "type": "state",
+      "path": "Mesquette/AppModel.swift",
+      "summary": "Shared app state: prompt, pins, generationDict, extras budget, pinPlanNote. Shap-E query size defaults and resets to 16384 on Mac Debug, 4096 on Mac Release and 1024 elsewhere."
+    },
+    {
+      "id": "ContentViewModel",
+      "type": "orchestrator",
+      "path": "Mesquette/ContentViewViewModel.swift",
+      "summary": "generateAtPins, generateMesh, generateMeshSet, retryPin, Shap-E and TripoSR jobs with off-main upright image decoding and private error details."
+    },
+    {
+      "id": "ContentViewModelPlanning",
+      "type": "orchestrator",
+      "path": "Mesquette/ContentViewViewModel+Planning.swift",
+      "summary": "Extension: tag/extras planning with hard timeouts degrading to code cast."
+    },
+    {
+      "id": "ContentViewModelProgress",
+      "type": "orchestrator",
+      "path": "Mesquette/ContentViewViewModel+Progress.swift",
+      "summary": "Extension: monotonic phase-weighted progress mapping, including the ordered TRELLIS.2 stage phases (conditioning, sparse-structure, sparse-decode, shape, cascade-upsample, cascade-shape, texture, shape-decode, mesh-extraction, texture-decode) forwarded from TRELLIS2GenerationProgress."
+    },
+    {
+      "id": "ContentViewModelPins",
+      "type": "orchestrator",
+      "path": "Mesquette/ContentViewViewModel+Pins.swift",
+      "summary": "Extension: generateAtPins and retryPin flows."
+    },
+    {
+      "id": "ContentViewModelSet",
+      "type": "orchestrator",
+      "path": "Mesquette/ContentViewViewModel+Set.swift",
+      "summary": "Extension: generateMeshSet and sequential runTextJob."
+    },
+    {
+      "id": "Mac3DPreviewCoordinator",
+      "type": "viewport",
+      "path": "Mesquette/macOS/Mac3DPreviewCoordinator.swift",
+      "summary": "Mac preview gestures, camera tracking, pin drag/retry and undo only while active."
+    },
+    {
+      "id": "DirectorClient",
+      "type": "fm",
+      "path": "Mesquette/Director/DirectorClient.swift",
+      "summary": "Foundation Models sessions; assignmentsMatchingPinIndex."
+    },
+    {
+      "id": "DirectorStaging",
+      "type": "planner",
+      "path": "Mesquette/Director/DirectorStaging.swift",
+      "summary": "Code cast, identity, prompt validation, namedPinJobs."
+    },
+    {
+      "id": "DirectorLayoutEngine",
+      "type": "layout",
+      "path": "Mesquette/Director/DirectorLayoutEngine.swift",
+      "summary": "Slots to meters, AABB fit, packRecords by pinID."
+    },
+    {
+      "id": "DirectorGenerable",
+      "type": "schema",
+      "path": "Mesquette/Director/DirectorGenerable.swift",
+      "summary": "@Generable types for compile, invent, extras, tagging."
+    },
+    {
+      "id": "DirectorSystemPrompt",
+      "type": "prompt",
+      "path": "Mesquette/Director/DirectorSystemPrompt.swift",
+      "summary": "compile text, invent, contentTagText, pinPlanText, scenePinPlanText."
+    },
+    {
+      "id": "DirectorSession",
+      "type": "session",
+      "path": "Mesquette/Director/DirectorSession.swift",
+      "summary": "apply/revert compile; stamp metadata only on prompt match."
+    },
+    {
+      "id": "PlacementPin",
+      "type": "entity",
+      "path": "Mesquette/Director/PlacementPin.swift",
+      "summary": "Clicked table point. y>=0.15 airborne. recordID. max 100."
+    },
+    {
+      "id": "PinAssignment",
+      "type": "entity",
+      "path": "Mesquette/Director/PinAssignment.swift",
+      "summary": "One Shap-E job bound to pinID with inventoryID and route."
+    },
+    {
+      "id": "PreparedMaterialMesh",
+      "type": "entity",
+      "path": "Mesquette/GenerationRecord.swift",
+      "summary": "Native export mesh and off-main HybridMetal TriangleData with indexed textures, material factors, scalar channels, alpha modes and material subsets for Mac PBR shading and LOD."
+    },
+    {
+      "id": "GenerationRecord",
+      "type": "entity",
+      "path": "Mesquette/GenerationRecord.swift",
+      "summary": "History preview and optional original TRELLIS.2 material mesh + pinID + inventoryID + planRoute + offsets."
+    },
+    {
+      "id": "CompiledPrompt",
+      "type": "entity",
+      "path": "Mesquette/Director/CompiledPrompt.swift",
+      "summary": "Compile output; normalized() caps 6 and drops ground-like parts."
+    },
+    {
+      "id": "GenerationSessionStore",
+      "type": "runtime",
+      "path": "Mesquette/GenerationSessionStore.swift",
+      "summary": "Actor over MLX3DSession: Shap-E load epoch/retry, observable download progress, Mesh->MeshResult conversion, Y-up TRELLIS.2 preview positions, normals and bounds with native export source preserved, and validated vertex material preparation under MLX_PBR. macOS limits the MLX buffer cache to 256 MiB. On iOS switching backends evicts the previous ready model."
+    },
+    {
+      "id": "RuntimeAssetLocator",
+      "type": "runtime",
+      "path": "Mesquette/RuntimeAssetLocator.swift",
+      "summary": "Resolution order bundled \u2192 Background Assets (team-ID gated; BA traps without one) \u2192 HF cache."
+    },
+    {
+      "id": "HFBundleDownloader",
+      "type": "runtime",
+      "path": "Mesquette/HFBundleDownloader.swift",
+      "summary": "Pinned HF snapshots via cancellable parallel fetcher (shap-e-mlx d71f70a, triposr-mlx 17a0c52, flito-mlx dc4841f); HTTP-status + family-coverage gates, SHA-256 verify + stamp."
+    },
+    {
+      "id": "MeshExporter",
+      "type": "export",
+      "path": "Mesquette/MeshExporter.swift",
+      "summary": "Original PBR mesh to Y-up history USDZ, OBJ+MTL ZIP, legacy 64-byte-aligned USDA root and USDC mesh with optional padded barycentric PNG base color inside USDZ, validatedFaceIndices."
+    },
+    {
+      "id": "TriangleColorAtlas",
+      "type": "export",
+      "path": "Mesquette/ShapEMeshAdapter.swift",
+      "summary": "Per-face UVs and RGB texture shared by visionOS and colored USDZ export."
+    },
+    {
+      "id": "ShapEMeshAdapter",
+      "type": "viewport",
+      "path": "Mesquette/ShapEMeshAdapter.swift",
+      "summary": "visionOS MeshResult to RealityKit; shares face validation."
+    },
+    {
+      "id": "SceneKitStudio",
+      "type": "viewport",
+      "path": "Mesquette/macOS/SceneKitStudio.swift",
+      "summary": "Offset the mesh child to its floor or airborne anchor before wrapper transforms. Shared macOS and iPad geometry and world bounds, including single-material vertex PBR preview."
+    },
+    {
+      "id": "StudioCamera",
+      "type": "viewport",
+      "path": "Mesquette/macOS/StudioCamera.swift",
+      "summary": "Orbit tumble / top / walk. Not arcball."
+    },
+    {
+      "id": "MacChatPanel",
+      "type": "ui",
+      "path": "Mesquette/macOS/MacChatPanelView.swift",
+      "summary": "Create panel; Extra props slider; pinPlanNote."
+    },
+    {
+      "id": "Mac3DPreview",
+      "type": "ui",
+      "path": "Mesquette/macOS/Mac3DPreviewView.swift",
+      "summary": "SceneKit canvas, pin click/drag/retry and unpinned edits preserved across camera locks."
+    },
+    {
+      "id": "FMTagging",
+      "type": "model",
+      "summary": "SystemLanguageModel(useCase: .contentTagging) \u2014 named objects + floor/air."
+    },
+    {
+      "id": "FMDefault",
+      "type": "model",
+      "summary": "SystemLanguageModel.default \u2014 extras and Compile/Invent."
+    },
+    {
+      "id": "ShapE",
+      "type": "model",
+      "summary": "Shap-E text300m CLIP-conditioned diffusion. One closed volume per prompt."
+    },
+    {
+      "id": "AssetDownloader",
+      "type": "extension",
+      "path": "AssetDownloader/BackgroundDownloadHandler.swift",
+      "summary": "Background Assets StoreDownloaderExtension."
+    },
+    {
+      "id": "TrellisSettings",
+      "type": "model",
+      "summary": "TRELLIS.2 pipeline selection (512/1024/1024_cascade), saved with each run; seed comes from GenerationParams."
+    },
+    {
+      "id": "TRELLIS.2",
+      "type": "model",
+      "summary": "Single-photo PBR mesh generation through the externally registered TRELLIS2Provider (MLX3DSession provider registry)."
+    }
   ],
   "edges": [
-    { "from": "StudioEnvironmentControls", "to": "FLiToStudio", "rel": "edits-environment" },
-    { "from": "FLiToStudio", "to": "GaussianRenderer.Mesh", "rel": "collects-visible-meshes-in-combined-mode" },
-    { "from": "HybridMetal", "to": "GaussianRenderer", "rel": "provides" },
-    { "from": "GaussianRenderer", "to": "GaussianCloud", "rel": "uploads" },
-    { "from": "GaussianRenderer.Mesh", "to": "TriangleGeometry", "rel": "instances" },
-    { "from": "TriangleGeometry", "to": "TriangleData", "rel": "loads" },
-    { "from": "StudioMCPTools", "to": "FLiToStudio", "rel": "queues-topology-edits-and-updates-base-transforms" },
-    { "from": "StudioMCPTools", "to": "StudioAnimation", "rel": "controls-playback" },
-    { "from": "FLiToStudio", "to": "StudioAnimation", "rel": "owns-clip" },
-    { "from": "GaussianViewport", "to": "StudioAnimation", "rel": "samples-at-render-time" },
-    {"from": "StudioMCPTools", "to": "SceneEffects", "rel": "patches"},
-    {"from": "FLiToStudio", "to": "SceneEffects", "rel": "owns"},
-    {"from": "GaussianViewport", "to": "SceneEffectsPass", "rel": "composites"},
-    {"from": "SceneEffectsPass", "to": "StudioAnimation", "rel": "samples"},
-    {"from": "SceneEffectsPass", "to": "SceneEffects", "rel": "reads"},
-    {"from": "SceneEffectsPass", "to": "SceneEffectsShaders", "rel": "draws-with"},
-    {"from": "FLiToStudioTests", "to": "SceneEffectsPass", "rel": "tests"},
-    {"from": "StudioMCPTests", "to": "StudioAnimation", "rel": "tests"},
-    {"from": "StudioMCPTests", "to": "SceneEffects", "rel": "tests"},
-    { "from": "GaussianViewport", "to": "ExhaustPass", "rel": "overlays-exhaust" },
-    { "from": "ExhaustPass", "to": "ExhaustShaders", "rel": "draws-with" },
-    { "from": "GaussianViewport", "to": "HybridMetal", "rel": "imports" },
-    { "from": "RenderingTests", "to": "HybridMetal", "rel": "tests" },
-    { "from": "GaussianRenderer", "to": "GaussianRenderer.Mesh", "rel": "shares-camera-and-depth-with-splats" },
-    { "from": "GaussianRenderer", "to": "GaussianRenderer.Buffers", "rel": "caches" },
-    { "from": "FLiToStudio", "to": "GaussianEnvironment", "rel": "owns" },
-    { "from": "GaussianEnvironment", "to": "GaussianEnvironment.World", "rel": "selects" },
-    { "from": "StudioMCPTools", "to": "GaussianEnvironment", "rel": "validates-and-updates" },
-    { "from": "GaussianRenderer", "to": "GaussianEnvironment", "rel": "renders" },
-    { "from": "FLiToStudio", "to": "HybridMetal.Surface", "rel": "selects" },
-    { "from": "GaussianRenderer", "to": "HybridMetal.Surface", "rel": "chooses-shadow-or-reflection-pass" },
-    { "from": "FLiToStudio", "to": "HFBundleDownloader", "rel": "resolves-pinned-snapshot" },
-    { "from": "SplatPreview", "to": "ViewportStats", "rel": "reads-physical-footprint" },
-    { "from": "SplatPreview", "to": "GaussianObject", "rel": "composes" },
-    { "from": "StudioMCPTools", "to": "FLiToStudio", "rel": "configures-environment-submits-permitted-images-and-arranges-objects" },
-    { "from": "StudioMCPTools", "to": "GaussianViewport", "rel": "orbits-resets-and-captures-with-permission" },
-    { "from": "StudioMCPTools", "to": "SplatPreview", "rel": "exports-ply-with-permission" },
-    { "from": "FLiToStudioTests", "to": "StudioMCPTools", "rel": "tests" },
-    { "from": "GaussianViewport", "to": "GaussianRenderer", "rel": "draws-with" },
-    { "from": "GaussianRenderer", "to": "GaussianShaders", "rel": "dispatches" },
-    { "from": "FLiToStudioTests", "to": "GaussianRenderer", "rel": "tests" },
-    { "from": "FLiToStudioTests", "to": "HFBundleDownloader", "rel": "tests" },
-    { "from": "MacChatPanel", "to": "FLiToControls", "rel": "presents" },
-    { "from": "FLiToControls", "to": "FLiToStudio", "rel": "controls" },
-    { "from": "MacContentView", "to": "FLiToStudio", "rel": "owns" },
-    { "from": "MacContentView", "to": "Mac3DPreview", "rel": "suspends-for-splat-only-view" },
-    { "from": "MacContentView", "to": "GaussianViewport", "rel": "presents" },
-    { "from": "FLiToStudio", "to": "AppModel", "rel": "marks-busy" },
-    { "from": "FLiToStudio", "to": "GenerationSessionStore", "rel": "requests-splats" },
-    { "from": "FLiToStudio", "to": "SplatPreview", "rel": "displays" },
-    { "from": "FLiToStudioTests", "to": "SplatPreview", "rel": "tests" },
-    { "from": "Mac3DPreview", "to": "StudioMCPServer", "rel": "attaches-coordinator" },
-    { "from": "StudioMCPServer", "to": "StudioMCPTools", "rel": "dispatches" },
-    { "from": "StudioMCPTools", "to": "Mac3DPreviewCoordinator", "rel": "controls" },
-    { "from": "StudioMCPTools", "to": "ContentViewModel", "rel": "requests-text-or-image-generation" },
-    { "from": "StudioMCPTools", "to": "ViewportStats", "rel": "reads-frame-rate-memory-and-geometry-counts" },
-    { "from": "StudioMCPTools", "to": "AppModel", "rel": "selects-and-configures-permitted-mesh-models" },
-    { "from": "StudioMCPTools", "to": "AppModel", "rel": "clears-scene-after-local-consent" },
-    { "from": "StudioMCPTools", "to": "MeshExporter", "rel": "exports-viewport-snapshot" },
-    { "from": "StudioMCPTools", "to": "SceneKitStudio", "rel": "reads-bounds" },
-    { "from": "StudioMCPTests", "to": "StudioMCPServer", "rel": "tests" },
-    { "from": "Mac3DPreview", "to": "Theme", "rel": "uses" },
-    { "from": "SplashView", "to": "GenerationSessionStore", "rel": "observes" },
-    { "from": "MacChatPanel", "to": "ContentViewModel", "rel": "calls", "note": "generateAtPins when pins exist" },
-    { "from": "Mac3DPreview", "to": "AppModel", "rel": "writes", "note": "add/move/remove pins" },
-    { "from": "ContentViewModel", "to": "DirectorClient", "rel": "calls", "note": "tagSceneCast then planPins extras" },
-    { "from": "ContentViewModel", "to": "ContentViewModelPlanning", "rel": "contains" },
-    { "from": "ContentViewModel", "to": "ContentViewModelProgress", "rel": "contains" },
-    { "from": "ContentViewModel", "to": "ContentViewModelPins", "rel": "contains" },
-    { "from": "ContentViewModel", "to": "ContentViewModelSet", "rel": "contains" },
-    { "from": "Mac3DPreview", "to": "Mac3DPreviewCoordinator", "rel": "contains" },
-    { "from": "ContentViewModel", "to": "DirectorStaging", "rel": "calls", "note": "resolvedCast, namedPinJobs, fallbackPinJobs" },
-    { "from": "ContentViewModel", "to": "GenerationSessionStore", "rel": "calls", "note": "session generation per job" },
-    { "from": "ContentViewModel", "to": "DirectorLayoutEngine", "rel": "calls", "note": "packRecords after meshes" },
-    { "from": "DirectorClient", "to": "FMTagging", "rel": "uses", "note": "tagSceneCast" },
-    { "from": "DirectorClient", "to": "FMDefault", "rel": "uses", "note": "planPins extras, compile, invent" },
-    { "from": "DirectorClient", "to": "DirectorGenerable", "rel": "decodes" },
-    { "from": "DirectorGenerable", "to": "DirectorStaging", "rel": "maps", "note": "ingestTaggedObject trusts height" },
-    { "from": "DirectorStaging", "to": "PinAssignment", "rel": "produces", "note": "route named or fallback" },
-    { "from": "DirectorClient", "to": "PinAssignment", "rel": "produces", "note": "route extra, pinIndex map" },
-    { "from": "PinAssignment", "to": "PlacementPin", "rel": "targets", "note": "pinID" },
-    { "from": "ContentViewModel", "to": "GenerationRecord", "rel": "creates" },
-    { "from": "AppModel", "to": "PlacementPin", "rel": "owns" },
-    { "from": "AppModel", "to": "GenerationRecord", "rel": "owns", "note": "generationDict two-sided bind" },
-    { "from": "GenerationRecord", "to": "PlacementPin", "rel": "bound-by", "note": "pinID <-> recordID" },
-    { "from": "ImageModelControls", "to": "AppModel", "rel": "edits" },
-    { "from": "IPadContentView", "to": "IPhoneContentView", "rel": "presents compact layout" },
-    { "from": "IPadContentView", "to": "AppModel", "rel": "binds iOS state" },
-    { "from": "SinglePhotoPicker", "to": "PhotoImportControls", "rel": "returns one provider or cancellation" },
-    { "from": "PhotoImportControls", "to": "ContentViewModel", "rel": "decodes upright pixels before cutout" },
-    { "from": "PhotoImportControls", "to": "AppModel", "rel": "stores original and background-removed preview" },
-    { "from": "PhotoModelPicker", "to": "AppModel", "rel": "selects backend" },
-    { "from": "AppModel", "to": "TripoSettings", "rel": "snapshots" },
-    { "from": "TripoSettings", "to": "GenerationSessionStore", "rel": "configures" },
-    { "from": "GenerationSessionStore", "to": "TripoSR", "rel": "runs" },
-    { "from": "TripoSR", "to": "GenerationRecord", "rel": "writes" },
-    { "from": "GenerationSessionStore", "to": "ShapE", "rel": "loads" },
-    { "from": "RuntimeAssetLocator", "to": "GenerationSessionStore", "rel": "feeds" },
-    { "from": "RuntimeAssetLocator", "to": "HFBundleDownloader", "rel": "falls back to" },
-    { "from": "GenerationSessionStore", "to": "HFBundleDownloader", "rel": "resolves weights via" },
-    { "from": "ShapE", "to": "GenerationRecord", "rel": "writes", "note": "MeshResult" },
-    { "from": "GenerationRecord", "to": "SceneKitStudio", "rel": "renders-on", "note": "macOS/iOS" },
-    { "from": "GenerationRecord", "to": "ShapEMeshAdapter", "rel": "renders-on", "note": "visionOS" },
-    { "from": "DirectorLayoutEngine", "to": "GenerationRecord", "rel": "places", "note": "offsets from pinID" },
-    { "from": "DirectorSession", "to": "AppModel", "rel": "mutates", "note": "compile apply/revert/stamp" },
-    { "from": "MeshExporter", "to": "TriangleColorAtlas", "rel": "bakes", "note": "PNG diffuse texture for USDZ" },
-    { "from": "ShapEMeshAdapter", "to": "TriangleColorAtlas", "rel": "bakes", "note": "visionOS unlit texture" },
-    { "from": "MeshExporter", "to": "GenerationRecord", "rel": "reads", "note": "latestMesh" },
-    { "from": "StudioCamera", "to": "Mac3DPreview", "rel": "drives" },
-    { "from": "GaussianViewport", "to": "ViewportStats", "rel": "records-presented-frames" },
-    { "from": "MacContentView", "to": "ViewportStats", "rel": "shows-active-renderer-hud" },
-    { "from": "Mac3DPreview", "to": "ViewportStats", "rel": "drives", "note": "opt-in render probe and visible mesh/triangle counts" },
-    { "from": "ViewportStatsTests", "to": "ViewportStats", "rel": "tests" }
+    {
+      "from": "StudioEnvironmentControls",
+      "to": "FLiToStudio",
+      "rel": "edits-environment"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "GaussianRenderer.Mesh",
+      "rel": "collects-visible-meshes-in-combined-mode"
+    },
+    {
+      "from": "HybridMetal",
+      "to": "GaussianRenderer",
+      "rel": "provides"
+    },
+    {
+      "from": "GaussianRenderer",
+      "to": "GaussianCloud",
+      "rel": "uploads"
+    },
+    {
+      "from": "GaussianRenderer.Mesh",
+      "to": "TriangleGeometry",
+      "rel": "instances"
+    },
+    {
+      "from": "TriangleGeometry",
+      "to": "TriangleData",
+      "rel": "loads"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "FLiToStudio",
+      "rel": "queues-topology-edits-and-updates-base-transforms"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "StudioRig",
+      "rel": "binds-and-poses"
+    },
+    {
+      "from": "StudioAnimation",
+      "to": "StudioRig",
+      "rel": "samples"
+    },
+    {
+      "from": "StudioMCPTests",
+      "to": "StudioRig",
+      "rel": "tests"
+    },
+    {
+      "from": "FLiToStudioTests",
+      "to": "StudioRig",
+      "rel": "tests"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "StudioAnimation",
+      "rel": "controls-playback"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "StudioAnimation",
+      "rel": "owns-clip"
+    },
+    {
+      "from": "GaussianViewport",
+      "to": "StudioAnimation",
+      "rel": "samples-at-render-time"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "SceneEffects",
+      "rel": "patches"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "SceneEffects",
+      "rel": "owns"
+    },
+    {
+      "from": "GaussianViewport",
+      "to": "SceneEffectsPass",
+      "rel": "composites"
+    },
+    {
+      "from": "SceneEffectsPass",
+      "to": "StudioAnimation",
+      "rel": "samples"
+    },
+    {
+      "from": "SceneEffectsPass",
+      "to": "SceneEffects",
+      "rel": "reads"
+    },
+    {
+      "from": "SceneEffectsPass",
+      "to": "SceneEffectsShaders",
+      "rel": "draws-with"
+    },
+    {
+      "from": "FLiToStudioTests",
+      "to": "SceneEffectsPass",
+      "rel": "tests"
+    },
+    {
+      "from": "StudioMCPTests",
+      "to": "StudioAnimation",
+      "rel": "tests"
+    },
+    {
+      "from": "StudioMCPTests",
+      "to": "SceneEffects",
+      "rel": "tests"
+    },
+    {
+      "from": "GaussianViewport",
+      "to": "ExhaustPass",
+      "rel": "overlays-exhaust"
+    },
+    {
+      "from": "ExhaustPass",
+      "to": "ExhaustShaders",
+      "rel": "draws-with"
+    },
+    {
+      "from": "GaussianViewport",
+      "to": "HybridMetal",
+      "rel": "imports"
+    },
+    {
+      "from": "RenderingTests",
+      "to": "HybridMetal",
+      "rel": "tests"
+    },
+    {
+      "from": "GaussianRenderer",
+      "to": "GaussianRenderer.Mesh",
+      "rel": "shares-camera-and-depth-with-splats"
+    },
+    {
+      "from": "GaussianRenderer",
+      "to": "GaussianRenderer.Buffers",
+      "rel": "caches"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "GaussianEnvironment",
+      "rel": "owns"
+    },
+    {
+      "from": "GaussianEnvironment",
+      "to": "GaussianEnvironment.World",
+      "rel": "selects"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "GaussianEnvironment",
+      "rel": "validates-and-updates"
+    },
+    {
+      "from": "GaussianRenderer",
+      "to": "GaussianEnvironment",
+      "rel": "renders"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "HybridMetal.Surface",
+      "rel": "selects"
+    },
+    {
+      "from": "GaussianRenderer",
+      "to": "HybridMetal.Surface",
+      "rel": "chooses-shadow-or-reflection-pass"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "HFBundleDownloader",
+      "rel": "resolves-pinned-snapshot"
+    },
+    {
+      "from": "SplatPreview",
+      "to": "ViewportStats",
+      "rel": "reads-physical-footprint"
+    },
+    {
+      "from": "SplatPreview",
+      "to": "GaussianObject",
+      "rel": "composes"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "FLiToStudio",
+      "rel": "configures-environment-submits-permitted-images-and-arranges-objects"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "GaussianViewport",
+      "rel": "sizes-viewport-orbits-resets-and-captures-with-permission"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "SplatPreview",
+      "rel": "exports-ply-with-permission"
+    },
+    {
+      "from": "FLiToStudioTests",
+      "to": "StudioMCPTools",
+      "rel": "tests"
+    },
+    {
+      "from": "GaussianViewport",
+      "to": "GaussianRenderer",
+      "rel": "draws-with"
+    },
+    {
+      "from": "GaussianRenderer",
+      "to": "GaussianShaders",
+      "rel": "dispatches"
+    },
+    {
+      "from": "FLiToStudioTests",
+      "to": "GaussianRenderer",
+      "rel": "tests"
+    },
+    {
+      "from": "FLiToStudioTests",
+      "to": "HFBundleDownloader",
+      "rel": "tests"
+    },
+    {
+      "from": "MacChatPanel",
+      "to": "FLiToControls",
+      "rel": "presents"
+    },
+    {
+      "from": "FLiToControls",
+      "to": "FLiToStudio",
+      "rel": "controls"
+    },
+    {
+      "from": "MacContentView",
+      "to": "FLiToStudio",
+      "rel": "owns"
+    },
+    {
+      "from": "MacContentView",
+      "to": "Mac3DPreview",
+      "rel": "suspends-for-splat-only-view"
+    },
+    {
+      "from": "MacContentView",
+      "to": "GaussianViewport",
+      "rel": "presents"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "AppModel",
+      "rel": "marks-busy"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "GenerationSessionStore",
+      "rel": "requests-splats"
+    },
+    {
+      "from": "FLiToStudio",
+      "to": "SplatPreview",
+      "rel": "displays"
+    },
+    {
+      "from": "FLiToStudioTests",
+      "to": "SplatPreview",
+      "rel": "tests"
+    },
+    {
+      "from": "Mac3DPreview",
+      "to": "StudioMCPServer",
+      "rel": "attaches-coordinator"
+    },
+    {
+      "from": "StudioMCPServer",
+      "to": "StudioMCPTools",
+      "rel": "dispatches"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "Mac3DPreviewCoordinator",
+      "rel": "controls-and-sizes-viewport"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "ContentViewModel",
+      "rel": "requests-text-or-image-generation"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "ViewportStats",
+      "rel": "reads-frame-rate-memory-and-geometry-counts"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "AppModel",
+      "rel": "selects-and-configures-permitted-mesh-models"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "AppModel",
+      "rel": "clears-scene-after-local-consent"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "MeshExporter",
+      "rel": "exports-viewport-snapshot"
+    },
+    {
+      "from": "StudioMCPTools",
+      "to": "SceneKitStudio",
+      "rel": "reads-bounds"
+    },
+    {
+      "from": "StudioMCPTests",
+      "to": "StudioMCPServer",
+      "rel": "tests"
+    },
+    {
+      "from": "Mac3DPreview",
+      "to": "Theme",
+      "rel": "uses"
+    },
+    {
+      "from": "SplashView",
+      "to": "GenerationSessionStore",
+      "rel": "observes"
+    },
+    {
+      "from": "MacChatPanel",
+      "to": "ContentViewModel",
+      "rel": "calls",
+      "note": "generateAtPins when pins exist"
+    },
+    {
+      "from": "Mac3DPreview",
+      "to": "AppModel",
+      "rel": "writes",
+      "note": "add/move/remove pins"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "DirectorClient",
+      "rel": "calls",
+      "note": "tagSceneCast then planPins extras"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "ContentViewModelPlanning",
+      "rel": "contains"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "ContentViewModelProgress",
+      "rel": "contains"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "ContentViewModelPins",
+      "rel": "contains"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "ContentViewModelSet",
+      "rel": "contains"
+    },
+    {
+      "from": "Mac3DPreview",
+      "to": "Mac3DPreviewCoordinator",
+      "rel": "contains"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "DirectorStaging",
+      "rel": "calls",
+      "note": "resolvedCast, namedPinJobs, fallbackPinJobs"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "GenerationSessionStore",
+      "rel": "calls",
+      "note": "session generation per job"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "DirectorLayoutEngine",
+      "rel": "calls",
+      "note": "packRecords after meshes"
+    },
+    {
+      "from": "DirectorClient",
+      "to": "FMTagging",
+      "rel": "uses",
+      "note": "tagSceneCast"
+    },
+    {
+      "from": "DirectorClient",
+      "to": "FMDefault",
+      "rel": "uses",
+      "note": "planPins extras, compile, invent"
+    },
+    {
+      "from": "DirectorClient",
+      "to": "DirectorGenerable",
+      "rel": "decodes"
+    },
+    {
+      "from": "DirectorGenerable",
+      "to": "DirectorStaging",
+      "rel": "maps",
+      "note": "ingestTaggedObject trusts height"
+    },
+    {
+      "from": "DirectorStaging",
+      "to": "PinAssignment",
+      "rel": "produces",
+      "note": "route named or fallback"
+    },
+    {
+      "from": "DirectorClient",
+      "to": "PinAssignment",
+      "rel": "produces",
+      "note": "route extra, pinIndex map"
+    },
+    {
+      "from": "PinAssignment",
+      "to": "PlacementPin",
+      "rel": "targets",
+      "note": "pinID"
+    },
+    {
+      "from": "ContentViewModel",
+      "to": "GenerationRecord",
+      "rel": "creates"
+    },
+    {
+      "from": "AppModel",
+      "to": "PlacementPin",
+      "rel": "owns"
+    },
+    {
+      "from": "AppModel",
+      "to": "GenerationRecord",
+      "rel": "owns",
+      "note": "generationDict two-sided bind"
+    },
+    {
+      "from": "GenerationRecord",
+      "to": "PlacementPin",
+      "rel": "bound-by",
+      "note": "pinID <-> recordID"
+    },
+    {
+      "from": "ImageModelControls",
+      "to": "AppModel",
+      "rel": "edits"
+    },
+    {
+      "from": "IPadContentView",
+      "to": "IPhoneContentView",
+      "rel": "presents compact layout"
+    },
+    {
+      "from": "IPadContentView",
+      "to": "AppModel",
+      "rel": "binds iOS state"
+    },
+    {
+      "from": "SinglePhotoPicker",
+      "to": "PhotoImportControls",
+      "rel": "returns one provider or cancellation"
+    },
+    {
+      "from": "PhotoImportControls",
+      "to": "ContentViewModel",
+      "rel": "decodes upright pixels before cutout"
+    },
+    {
+      "from": "PhotoImportControls",
+      "to": "AppModel",
+      "rel": "stores original and background-removed preview"
+    },
+    {
+      "from": "PhotoModelPicker",
+      "to": "AppModel",
+      "rel": "selects backend"
+    },
+    {
+      "from": "AppModel",
+      "to": "TripoSettings",
+      "rel": "snapshots"
+    },
+    {
+      "from": "TripoSettings",
+      "to": "GenerationSessionStore",
+      "rel": "configures"
+    },
+    {
+      "from": "GenerationSessionStore",
+      "to": "TripoSR",
+      "rel": "runs"
+    },
+    {
+      "from": "TripoSR",
+      "to": "GenerationRecord",
+      "rel": "writes"
+    },
+    {
+      "from": "GenerationSessionStore",
+      "to": "ShapE",
+      "rel": "loads"
+    },
+    {
+      "from": "RuntimeAssetLocator",
+      "to": "GenerationSessionStore",
+      "rel": "feeds"
+    },
+    {
+      "from": "RuntimeAssetLocator",
+      "to": "HFBundleDownloader",
+      "rel": "falls back to"
+    },
+    {
+      "from": "GenerationSessionStore",
+      "to": "HFBundleDownloader",
+      "rel": "resolves weights via"
+    },
+    {
+      "from": "ShapE",
+      "to": "GenerationRecord",
+      "rel": "writes",
+      "note": "MeshResult"
+    },
+    {
+      "from": "GenerationRecord",
+      "to": "SceneKitStudio",
+      "rel": "renders-on",
+      "note": "macOS/iOS"
+    },
+    {
+      "from": "GenerationRecord",
+      "to": "ShapEMeshAdapter",
+      "rel": "renders-on",
+      "note": "visionOS"
+    },
+    {
+      "from": "DirectorLayoutEngine",
+      "to": "GenerationRecord",
+      "rel": "places",
+      "note": "offsets from pinID"
+    },
+    {
+      "from": "DirectorSession",
+      "to": "AppModel",
+      "rel": "mutates",
+      "note": "compile apply/revert/stamp"
+    },
+    {
+      "from": "MeshExporter",
+      "to": "TriangleColorAtlas",
+      "rel": "bakes",
+      "note": "PNG diffuse texture for USDZ"
+    },
+    {
+      "from": "ShapEMeshAdapter",
+      "to": "TriangleColorAtlas",
+      "rel": "bakes",
+      "note": "visionOS unlit texture"
+    },
+    {
+      "from": "MeshExporter",
+      "to": "GenerationRecord",
+      "rel": "reads",
+      "note": "latestMesh and optional original materialMesh for history USDZ"
+    },
+    {
+      "from": "StudioCamera",
+      "to": "Mac3DPreview",
+      "rel": "drives"
+    },
+    {
+      "from": "GaussianViewport",
+      "to": "ViewportStats",
+      "rel": "records-presented-frames"
+    },
+    {
+      "from": "MacContentView",
+      "to": "ViewportStats",
+      "rel": "shows-active-renderer-hud"
+    },
+    {
+      "from": "Mac3DPreview",
+      "to": "ViewportStats",
+      "rel": "drives",
+      "note": "opt-in render probe and visible mesh/triangle counts"
+    },
+    {
+      "from": "ViewportStatsTests",
+      "to": "ViewportStats",
+      "rel": "tests"
+    },
+    {
+      "from": "AppModel",
+      "to": "TrellisSettings",
+      "rel": "snapshots"
+    },
+    {
+      "from": "TrellisSettings",
+      "to": "GenerationSessionStore",
+      "rel": "configures"
+    },
+    {
+      "from": "GenerationSessionStore",
+      "to": "TRELLIS.2",
+      "rel": "runs"
+    },
+    {
+      "from": "GenerationSessionStore",
+      "to": "PreparedMaterialMesh",
+      "rel": "prepares"
+    },
+    {
+      "from": "PreparedMaterialMesh",
+      "to": "GenerationRecord",
+      "rel": "stored-in"
+    },
+    {
+      "from": "PreparedMaterialMesh",
+      "to": "GaussianViewport",
+      "rel": "feeds",
+      "note": "Authored streams, TriangleMaterial settings and shared PNGs for interactive LOD and PBR captures. A paused canvas redraws on completion and captures use the original."
+    },
+    {
+      "from": "TRELLIS.2",
+      "to": "GenerationRecord",
+      "rel": "writes"
+    }
   ],
   "flows": [
-    { "id": "mac-flito", "primary": false, "steps": ["Select FLiTo to switch the main viewport to Metal, resolve the pinned signalNotNoise/flito-mlx snapshot for Mac Debug inspector or MCP generation and reuse the verified cache offline", "Wait only for active Shap-E GPU loading, evict ready models and clear the MLX cache before BF16 generation. Evict FLiTo and clear the cache after success, failure or cancellation", "Append objects by UUID, arrange them and inspect four permitted Metal views, then export world-space PLY"] },
-    { "id": "mac-mcp", "primary": false, "steps": ["Enable MCP in the Mac studio", "Authenticate local POST", "Validate tool and live scene", "For createScene await local approval and any USDZ save before retiring the viewport and clearing history and pins", "Read bounds, edit unpinned nodes with undo, control camera or separately authorize capture, Shap-E text jobs, Shap-E or TripoSR image jobs or local snapshot exports"] },
+    {
+      "id": "mac-flito",
+      "primary": false,
+      "steps": [
+        "Select FLiTo to switch the main viewport to Metal, resolve the pinned signalNotNoise/flito-mlx snapshot for Mac Debug inspector or MCP generation and reuse the verified cache offline",
+        "Wait only for active Shap-E GPU loading, evict ready models and clear the MLX cache before BF16 generation. Evict FLiTo and clear the cache after success, failure or cancellation",
+        "Append objects by UUID, arrange them and inspect four permitted Metal views, then export world-space PLY"
+      ]
+    },
+    {
+      "id": "mac-mcp",
+      "primary": false,
+      "steps": [
+        "Enable MCP in the Mac studio",
+        "Authenticate local POST",
+        "Validate tool and live scene",
+        "For createScene await local approval and any USDZ save before retiring the viewport and clearing history and pins",
+        "Read bounds, edit unpinned nodes with undo, control camera or separately authorize capture, Shap-E text jobs, Shap-E or TripoSR image jobs or local snapshot exports"
+      ]
+    },
     {
       "id": "image-generation",
       "primary": false,
       "steps": [
-        "Select Shap-E or TripoSR and configure ImageModelControls on any shell.",
+        "Select Shap-E, TripoSR or TRELLIS.2 and configure ImageModelControls on any shell.",
         "Capture source and parameters before loading. Shap-E uses the selected original or white composite at 224 px.",
         "TripoSR cuts out the original at the selected fill and applies input size, gray level, threshold, grid, query batch and extraction backend.",
-        "One TripoSR record or a Shap-E batch stores the settings snapshot."
+        "One TripoSR record or a Shap-E batch stores the settings snapshot.",
+        "TRELLIS.2 registers TRELLIS2Provider with the session, downloads the Q8 bundle plus the user's gated DINOv3, cuts out the photo and produces one PBR record at the selected pipeline and seed."
       ]
     },
     {
       "id": "generate-at-pins",
       "primary": true,
       "steps": [
-        "User drops pins and writes a scene. Extra props slider 0…leftover (code-cast extraPins.count).",
+        "User drops pins and writes a scene. Extra props slider 0\u2026leftover (code-cast extraPins.count).",
         "generateAtPins takes empty pins only.",
-        "tagSceneCast 25s timeout → resolvedCast (tagging ≥2 objects, else spatial pair, else comma sceneCast).",
+        "tagSceneCast 25s timeout \u2192 resolvedCast (tagging \u22652 objects, else spatial pair, else comma sceneCast).",
         "namedPinJobs plants named objects by height and hero-near-center.",
         "If extras budget > 0, default FM plans leftover pins; assignmentsMatchingPinIndex; skip generic/whole-scene.",
         "Each job: Shap-E at pin xyz, bindPin both sides, log route named|extra|fallback.",
@@ -254,7 +1272,7 @@
       "id": "compile-set",
       "primary": false,
       "steps": [
-        "compile() default FM + DirectorSystemPrompt.text → CompiledPrompt.normalized().",
+        "compile() default FM + DirectorSystemPrompt.text \u2192 CompiledPrompt.normalized().",
         "applyTemplate or applyPins. generateMeshSet sequential Shap-E.",
         "Independent of Generate-at-pins."
       ]
@@ -281,7 +1299,7 @@
     "flight": "Mesquette-Dev FLiToStudioTests.testFlightBenchmark with FLITO_IMAGE and FLITO_CITY, optional FLITO_DISTRICTS, async edit and placement tests plus StudioMCPTests playback controls",
     "macMCP": "xcodebuild test -scheme Mesquette -destination 'platform=macOS,arch=arm64' -only-testing:MesquetteTests/StudioMCPTests",
     "macBuild": "DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer xcodebuild -scheme Mesquette -destination 'platform=macOS,arch=arm64' build",
-    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (including FLiToStudioTests, StudioMCPTests, ViewportStatsTests, ModelSelectionTests and MeshExporterTests.testUSDZExport); visionOS build-for-testing compiles.",
+    "tests": "MesquetteTests run on macOS via the shared Mesquette scheme (including FLiToStudioTests, StudioMCPTests, ViewportStatsTests, ModelSelectionTests and MeshExporterTests.testUSDZExport and testTrellisPreviewUsesTableBasisWithoutChangingOtherProviders, plus testTrellisMaterialPreviewAndUSDZ with MLX_PBR and testMetalLODReceivesAuthoredAttributesWithoutInventingColor and testMetalMaterialSubsetsAndTextureChannels and FLiToStudioTests.testCombinedMaterialResponse and testTrellisOpaquePixelsInBlendMaterialKeepNearestSurface with HYBRID_LOD and MLX_PBR); visionOS build-for-testing compiles.",
     "doNot": "Do not score Shap-E mesh quality in CI."
   }
 }

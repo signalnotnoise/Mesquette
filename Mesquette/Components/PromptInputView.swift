@@ -13,8 +13,9 @@ struct PromptInputView: View {
         VStack(spacing: 16) {
             HStack(spacing: 16) {
                 Picker("Model", selection: $appModel.generationModel) {
-                    Text("Shap-E").tag(MLX3DBackend.shapE)
-                    Text("TripoSR").tag(MLX3DBackend.tripoSR)
+                    Text("Shap-E").tag(AppGenerationModel.shapE)
+                    Text("TripoSR").tag(AppGenerationModel.tripoSR)
+                    Text("TRELLIS.2").tag(AppGenerationModel.trellis2)
                 }
                 .pickerStyle(.segmented)
 

@@ -1,11 +1,11 @@
 # Mesquette MCP reference
 
-Use the Mac studio as a local 3D workspace from an MCP client. Start with [connection setup](#connect), then try a [mesh or Gaussian scene](#scene-workflows). The [tool reference](#tool-reference) covers all 40 tools in the animation-enabled dev workspace (33 in the standalone project).
+Use the Mac studio as a local 3D workspace from an MCP client. Start with [connection setup](#connect), then try a [mesh or Gaussian scene](#scene-workflows). The [tool reference](#tool-reference) covers all 51 tools in the animation-enabled dev workspace (35 in the standalone project).
 
 ## Connect
 
 1. In the Mac viewport, open **MCP** and enable **Allow local MCP control**. One window can own the default endpoint `http://127.0.0.1:8765/mcp`. Use the address shown in that window.
-2. Choose **Copy session token**. The optional **Write token.txt…** setting writes a private file with mode `0600`. The active listener clears it on normal stop. Keep it out of source control.
+2. Choose **Copy session token**. For a file-based client, choose **Write token.txt**, then **Copy path**. Mesquette stores the file under `Application Support/Mesquette/MCP/token.txt` inside its macOS container with mode `0600`. The listener refreshes it on start and empties it on normal stop. **Stop writing** clears the file and disables future writes. If you previously chose a project file, enable writing once and update your client to the copied path. Mesquette leaves the old file untouched.
 3. Enable only the permissions needed for your task. Local control already allows scene queries, camera movement and unpinned viewport edits.
 
 | Short name | Additional Mac toggle |
@@ -41,7 +41,7 @@ Choose a host that supports HTTP MCP servers, bearer authentication and an Ollam
 
 All arguments are required unless marked optional. Use `{}` for no arguments. Unknown keys are rejected. IDs are UUID strings. Vectors are three finite numbers in `[x,y,z]` order, each from −100 to 100. Send JSON numbers and booleans directly.
 
-- **Mesh** means the SceneKit viewport with Shap-E or TripoSR. Y is up.
+- **Mesh** means the SceneKit viewport with Shap-E, TripoSR or TRELLIS.2. Y is up.
 - **Gaussian** means FLiTo in the Mac Debug research build. Z is up. Select FLiTo with `selectGenerationModel` or the picker before submitting a Gaussian image. See [research restrictions](../README.md#gaussian-splats-on-mac) and the [model license](https://huggingface.co/apple/FLiTo/blob/main/LICENSE).
 - **Both** includes combined mode. The selected viewport determines the behavior. The server advertises the full list even when a viewport or permission is unavailable. Use `getScene` to identify the active viewport.
 
@@ -58,22 +58,58 @@ Screenshots include both layers. Mesh exports remain mesh-only and `exportGaussi
 | Tool | View | Arguments | Result and requirements |
 |---|---|---|---|
 | `getRendererCapabilities` | Both | `{}` | Returns `models`, selected `model`, `settings`, `busy`, `permissions` (text, image, screenshots, export), `viewport`, `up`, `combinedView`, `cameraTools` and `environments`. Presets apply in Metal views. Model availability does not imply downloaded weights. |
+| `getViewportSize` | Both | `{}` | Returns `width`, `height`, `backingScale` and `viewport`. FLiTo and combined use Metal drawable pixels. SceneKit uses backing bounds. |
+| `resizeViewport` | Both | `{"width":1254,"height":1600}` | Resizes the active studio window and returns the verified size. Each dimension must be an integer from 1 to 16384 pixels. |
 | `getRendererStats` | Both | `{}` | Returns `viewport`, `fps`, `memoryBytes`, `meshCount`, `triangleCount`, `gaussianObjectCount` and `splatCount`. Counts include visible instances. |
-| `selectGenerationModel` | Both | `model` string | Shap-E (`shapE`) requires Text or Image. TripoSR (`tripoSR`) and FLiTo (`flito`) require Image. Returns `model` and `settings`. |
+| `selectGenerationModel` | Both | `model` string | Shap-E (`shapE`) requires Text or Image. TripoSR (`tripoSR`), TRELLIS.2 (`trellis2`) and FLiTo (`flito`) require Image. Returns `model` and `settings`. |
 | `setGenerationSettings` | Both | One or more fields below | Same permissions as selection. Background removal always requires Image. Returns `model` and all resulting `settings`. |
+
+**Repeatable viewport measurements.** Both tools use the existing local MCP permission. No macOS Accessibility helper or screenshot permission is needed. Save the original width and height from `getViewportSize`. Call `resizeViewport` outside full screen, then read the size again before sampling `getRendererStats` over several loops with a fixed camera. Restore the original dimensions using the same command. Metal PNG captures cap the long side at 1600 pixels and can differ from the live drawable.
+
+The window must fit the display with its current sidebar and title bar. Use dimensions that align to whole points at the reported backing scale. If the layout cannot reach the exact target, the command rejects it or restores the previous frame. Hide the Create panel locally if space is tight. Changing window size does not alter scene geometry or camera settings.
+
+For an automated comparison, set `MQ_SESSION_FILE` to the path of a readable session token file and run the following from the repository root. Use a visible, playing Earth scene with ground, skybox, fixed time of day and a stationary camera. Keep the sidebar and window unchanged during sampling.
+
+```sh
+scripts/profile-viewport.py /tmp/mesquette-profile --pixels 1254 1600 --compare-sky
+```
+
+The [profiling script](../scripts/profile-viewport.py) uses localhost port 8765 and creates a new output directory. Each condition gets three 30-second samples by default. The JSON files record the rolling FPS reported by MCP, process footprint in bytes, viewport and geometry counts. Null FPS readings are excluded. Comparing ground to sky includes terrain shading and shadow rendering. For a single condition omit `--compare-sky`. Omit `--pixels` to keep the current size. The script attempts to restore the original dimensions and surface on exit. Optional `--cpu-sample` collects a separate CPU stack sample and memory summary. Optional `--trace "Game Performance"` or `--trace "Metal System Trace"` records a separate Instruments trace and exports its table index. Both diagnostics run after FPS sampling at the tested size, with ground restored for comparisons. This needs a working Xcode tracing service and permission to profile the process.
+
 
 Read tools need only local MCP access. The viewport is `sceneKit`, `flito` or `combined`. Memory is the app’s physical footprint in bytes, including unified GPU allocations. Unavailable measurements are JSON `null`. FPS uses recent SceneKit render or Metal presentation timestamps, even with the HUD hidden. An idle viewport can have no recent FPS. Polling does not force rendering.
 
-Selection and settings follow the Mac picker and affect subsequent jobs. Both reject changes during generation, image processing, capture, a scene reset or active viewport gestures. They never start generation or grant permissions. Mesh selection persists across launches. Enable combined mode before switching to keep both layers visible. TripoSR and FLiTo accept images only. Keep the `generateFromImage.model` argument consistent with your selection. A settings patch is atomic. Unsupported fields, invalid values and empty patches fail.
+For frame-rate comparisons, record the HUD state, camera motion and display refresh rate. SceneKit counts `willRenderScene` callbacks. Metal counts actual drawable presentations. With the performance HUD active or animations playing, the Metal canvas uses the MTKView timer with its default 60 FPS preference. Otherwise it draws on demand, including during MCP camera movement. A stable 60 FPS reading alone cannot establish GPU saturation. Compare GPU frame times separately.
+
+Selection and settings follow the Mac picker and affect subsequent jobs. Both reject changes during generation, image processing, capture, a scene reset or active viewport gestures. They never start generation or grant permissions. Mesh selection persists across launches. Enable combined mode before switching to keep both layers visible. TripoSR, TRELLIS.2 and FLiTo accept images only. Keep the `generateFromImage.model` argument consistent with your selection. A settings patch is atomic. Unsupported fields, invalid values and empty patches fail.
 
 | Model | Settings |
 |---|---|
-| Both mesh models | Integer `gridSize` 32–512, integer `queryBatchSize` in 512, 1024, 2048, 4096, 8192 or 16384, boolean `usesGPU` |
+| Shap-E and TripoSR | Integer `gridSize` 32–512, integer `queryBatchSize` in 512, 1024, 2048, 4096, 8192 or 16384, boolean `usesGPU` |
 | Shap-E | Integer `steps` 4–256, number `guidanceScale` 1–30, integer `seed` 0–2147483647, boolean `removeBackground` for images |
 | TripoSR | Integer `imageSide` 256, 384 or 512, integer `foregroundPercent` 50–100, integer `backgroundPercent` 0–100, integer `threshold` 1–50 |
+| TRELLIS.2 | `setGenerationSettings` accepts only integer `seed`. To override the pipeline for one image, use `generateFromImage`. |
 | FLiTo | Boolean `removeBackground` only. Use true for opaque studio backgrounds and false for clean transparent cutouts. |
 
-Example calls for a mixed scene with Image permission and FLiTo available
+### TRELLIS.2 image generation
+
+Enable Image access and select `trellis2`. The first run needs the TRELLIS.2 bundle and an approved Hugging Face account for DINOv3. Configure `HF_TOKEN` locally and keep it out of MCP arguments.
+
+| Studio preset | `generateFromImage.pipeline` |
+|---|---|
+| Preview | `"512"` |
+| Standard (fresh session) | `"1024"` |
+| High | `"1024_cascade"` |
+
+Omit `pipeline` to inherit the current studio selection, including any manual override. An explicit value applies to one job and is recorded in its history. Numbers, `"1536_cascade"` and pipeline overrides for other models are rejected. Poll `getGenerationStatus` for progress.
+
+Replace the placeholder with raw base64 for a PNG or JPEG up to 6 MiB.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"generateFromImage","arguments":{"model":"trellis2","pipeline":"512","imageBase64":"<base64>"}}}
+```
+
+### Example calls for a mixed scene with Image permission and FLiTo available
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getRendererCapabilities","arguments":{}}}
@@ -154,6 +190,15 @@ Use IDs from the current scene. Mesh edits require an unpinned model and no acti
 |---|---|---|---|
 | `setSceneEffects` | FLiTo or combined | Optional `haze`, `fog`, `clouds`, `rain`, `snow`, `lightning`, `emitters` | Patch weather levels from 0 to 1 and replace the emitter list. Read back via `getScene.effects`. |
 | `setAfterburners` | FLiTo or combined | `id`, `nozzles`, `plume` | Attach 0–4 local XYZ nozzle points and one nonzero exhaust vector (direction and length) to a Gaussian object. Send empty nozzles and a zero vector to clear. |
+| `applyRig` | Metal development build | `definition`, `bindings` | Replace the timeline with a validated SpatialRig scene. |
+| `getRig` | Metal development build | `{}` | Read original definition, current parents, bindings, pose and world transforms. |
+| `getPose` | Metal development build | `{}` | Sample joint coordinates and world transforms at the playback cursor. |
+| `setJoint` | Metal development build | `node`, `values` | Set coordinates in axis order, preserving other joints. |
+| `setPose` | Metal development build | `pose` | Replace joint state. Omitted joints reset. |
+| `attachEntity` | Metal development build | `node`, `socket`, optional `offset` | Snap a free prop root to the named socket. |
+| `detachEntity` | Metal development build | `node` | Release the prop at its sampled world transform. |
+| `applyRigClip` | Metal development build | `clip` | Validate joint keyframes and play unless Reduce Motion is on. |
+| `removeRig` | Metal development build | `{}` | Restore stored placements. |
 | `applyAnimation` | Metal development build | `name`, `duration`, `loop`, `tracks`, optional `parents`, `camera` | Validate and replace the current clip atomically. Starts immediately unless Reduce Motion is enabled. |
 | `listAnimations` | Metal development build | `{}` | Read the active clip, targets, track types, cursor, speed and playback state. |
 | `playAnimation` | Metal development build | `{}` | Resume or restart a finished clip. Requires motion enabled. |
@@ -178,7 +223,7 @@ Object responses include `id`, `position` and `scale`. Combined mesh description
 |---|---|---|---|
 | `generateEntity` | Mesh | `prompt` string, 1…2,048 characters, nonblank | Text. One Shap-E model using studio settings. |
 | `generateBatch` | Mesh | Same `prompt`, integer `count` 2 or 4 | Text. Variations of one prompt with consecutive seeds starting at the studio seed. |
-| `generateFromImage` | Both | `model`, `imageBase64`, optional integer `count` default 1 | Image. Mesh accepts `shapE` (1, 2 or 4) or `tripoSR` (1). Gaussian accepts `flito` (1) and appends one object. |
+| `generateFromImage` | Both | `model`, `imageBase64`, optional integer `count` default 1, optional string `pipeline` for `trellis2` only | Image. Mesh accepts `shapE` (1, 2 or 4), `tripoSR` (1) or `trellis2` (1). Gaussian accepts `flito` (1) and appends one object. |
 | `getGenerationStatus` | Both | `jobId` | Original Text or Image permission. Returns job state even after switching viewports. |
 | `cancelGeneration` | Both | `jobId` | Original permission. Requests cooperative cancellation of the active job. Poll until terminal. |
 
@@ -283,7 +328,7 @@ Select Shap-E, unlock the camera and enable Text, Capture and Export. Give Codex
 
 > Call getScene and leave existing models alone. Generate a small oak chair and a round side table with separate generateEntity calls. Poll getGenerationStatus until each completes before submitting the next. Read the new bounds with getScene. Place the chair at [0,0,0] and the table to its right using placeEntity. Use half the sum of their X widths plus 0.1 for the table's X coordinate. Call frameScene and takeScreenshot. Check the spacing and adjust only the new objects. If the scene already contained other models, ask before including them in exportScene. Export as usdz and poll getExportStatus. Return the path.
 
-Use `generateBatch` for variations of a single object. To start from a photo, enable Image and substitute `generateFromImage` with `model` set to `shapE` or `tripoSR`.
+Use `generateBatch` for variations of a single object. To start from a photo, enable Image and substitute `generateFromImage` with `model` set to `shapE`, `tripoSR` or `trellis2`.
 
 ### Ollama host — build a Gaussian harbor
 
@@ -325,9 +370,49 @@ Use `setAfterburners` once per Gaussian aircraft. For example, these local Z-up 
 
 Coordinates are relative to the original object and scale with it. Copies inherit the effect. Read the settings with `getScene`. The emissive overlay appears in viewport captures and can shine through foreground objects. It does not change bounds, reflections or PLY data. Reduce Motion and active FLiTo generation hold it still.
 
+### SpatialRig articulation
+
+Use the Mac dev workspace with the local SpatialRig package and HybridMetal range API. Use FLiTo for Gaussian rigs. For mesh-only or mixed rigs, enable Combined view with `setCombinedView` and `{"enabled":true}`. Wait for `getScene.ready`, then choose distinct visible IDs. Mesh entries must have `pinned: false`. Each mesh is one rigid part. A single reconstructed character needs separate limb objects for independent motion. SceneKit transforms, pins, mesh exports and PLY stay unchanged.
+
+For a single mesh, replace MESH_ID with its UUID and [0,0,0] in rest.translation with its Combined position. Call `applyRig` with
+
+```json
+{"definition":{"nodes":[{"id":"body","asset":"mesh","rest":{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":1},"joint":{"pivot":[0,0,0],"axes":[{"motion":"rotation","axis":[0,0,1],"min":-1,"max":1}]}}]},"bindings":{"body":"MESH_ID"}}
+```
+
+Then call `applyRigClip` with
+
+```json
+{"clip":{"loop":true,"keys":[{"time":0,"pose":{"joints":{"body":[0]}}},{"time":1,"pose":{"joints":{"body":[0.6]}}},{"time":2,"pose":{"joints":{"body":[0]}}}]}}
+```
+
+Use `seekAnimation` with `{"time":1}` to inspect the turn, `playAnimation` to resume and `removeRig` to restore base placement. Mesh rotations use radians about the placement anchor. Hiding, removing or pinning a bound mesh invalidates the rig. Disabling Combined view clears rigs with mesh bindings.
+
+Pass these arguments to `applyRig` after replacing the two UUIDs with distinct IDs from `getScene`. Each asset node needs one binding keyed by node ID. Socket nodes have no geometry. The rig supplies absolute Z-up positions, XYZW unit quaternions and uniform scale multipliers on top of each object's scale. Align source origins to the intended pivots. The viewport retains base framing.
+
+```json
+{"definition":{"nodes":[
+  {"id":"arm","asset":"lever","joint":{"pivot":[0,0,0],"axes":[{"motion":"rotation","axis":[1,0,0],"min":-1.57,"max":1.57}]}},
+  {"id":"tip","parent":"arm","socket":"grip","rest":{"translation":[0,0,-1],"rotation":[0,0,0,1],"scale":1}},
+  {"id":"tool","asset":"prop"}
+]},"bindings":{"arm":"00000000-0000-4000-8000-000000000001","tool":"00000000-0000-4000-8000-000000000002"}}
+```
+
+Call `attachEntity` with `{"node":"tool","socket":"grip"}`. Optional offset uses the same fields as rest. Use `setJoint` with `{"node":"arm","values":[0.5]}` or `setPose` with `{"pose":{"joints":{"arm":[0.5]}}}`. Each joint has one to three ordered unit axes, each with motion `rotation` in radians or `translation` in scene units. Limits include zero. Pivots are rest-local. To exercise playback, send these arguments to `applyRigClip`.
+
+```json
+{"clip":{"loop":true,"keys":[
+  {"time":0,"pose":{"joints":{"arm":[0]}}},
+  {"time":1,"pose":{"joints":{"arm":[1]}}},
+  {"time":2,"pose":{"joints":{"arm":[0]}}}
+]}}
+```
+
+Use the seven timeline controls below for playback and inspection. A new `applyAnimation` or `applyRig` replaces the whole active timeline. Manual joint and attachment edits freeze the sampled frame and discard the clip. Reapply it to animate again. Call `detachEntity` with `{"node":"tool"}` to release. Removing any bound source clears the rig. Limits are 128 nodes, 512 keys, 120 seconds and 512,000 bytes per decoded argument. Keys start at zero with increasing times and identical joint sets.
+
 ### Gaussian timeline
 
-Check `tools/list` for `applyAnimation`. These seven controls require the local HybridMetal range API. The published 0.1.0 renderer still supports independent exhaust. Select FLiTo or combined view, read Gaussian IDs with `getScene`, and configure local nozzles with `setAfterburners` before adding an effect track. Use the same ID on multiple channels, or add tracks for different aircraft in a single call.
+Check `tools/list` for `applyAnimation`. These seven controls require the development workspace animation flag and HybridMetal 0.2.0. Select FLiTo or combined view, read Gaussian IDs with `getScene`, and configure local nozzles with `setAfterburners` before adding an effect track. Use the same ID on multiple channels, or add tracks for different aircraft in a single call.
 
 Example arguments for `applyAnimation` follow. Replace both placeholders with Gaussian IDs or omit `parents` for one aircraft.
 
@@ -359,3 +444,19 @@ Example arguments for `applyAnimation` follow. Replace both placeholders with Ga
 Prefer `startEntityEdit` for copies and removals because both change GPU buffer sizes. Only one edit runs at a time. Poll `getEditStatus` until the job leaves `running`. A failed rebuild leaves the existing scene intact. Stopping MCP cancels pending background edits and clears their status. The request read deadline is 10 seconds and the connection lifetime is 120 seconds. Check `getScene` before retrying a disconnected synchronous edit.
 
 In the development workspace, `placeEntity` and `scaleEntity` reuse uploaded splats and update range transforms and framing. Animation offsets apply on top of these placements. PLY exports retain the base placements. Playback reuses stationary projection data and culls low-opacity subpixel splats. During stable-camera motion, quarter-resolution water reflections may trail objects by up to two frames while ripples update every frame. Paused frames and screenshot captures use full quality.
+
+### Timed grasp and release
+
+In the updated dev build, `applyRigClip` accepts up to 32 keyframes with an optional `attachment` each. Start with the prop as a free root. Place it at the socket's expected world transform for the pickup key. The attachment offset uses socket-local units. The following clip works with a free tool at the tip of the example arm above, positioned at [0,0,-1] with identity rotation and unit scale.
+
+```json
+{"clip":{"loop":false,"keys":[
+  {"time":0,"pose":{"joints":{"arm":[-0.5]}}},
+  {"time":1,"pose":{"joints":{"arm":[0]}},"attachment":{"action":"attach","node":"tool","socket":"grip"}},
+  {"time":2,"pose":{"joints":{"arm":[0.8]}}},
+  {"time":3,"pose":{"joints":{"arm":[0]}},"attachment":{"action":"detach","node":"tool"}},
+  {"time":4,"pose":{"joints":{"arm":[-0.5]}}}
+]}}
+```
+
+Check `getRig.parents` at seconds 1 and 3. Release preserves the prop at the key's world transform even when playback skips past that frame. A misaligned pickup rejects the whole clip. Rewind restores the initial hierarchy. To avoid a jump at loop wrap, return the prop to its initial position before releasing it. No collision solver or gravity is applied.

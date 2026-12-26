@@ -106,8 +106,9 @@ class ContentViewModel {
             let sourceImage = requestedRecords == nil ? appModel.selectedImage : nil
             let promptText = requestedRecords?.first?.prompt ?? (inputMode == .image ? "Image to 3D Generation" : appModel.prompt)
             let baseParams = requestedRecords?.first?.params ?? appModel.currentParamsSnapshot()
-            let generationModel = requestedRecords == nil ? appModel.generationModel
-                : (baseParams.tripoSettings == nil ? .shapE : .tripoSR)
+            let generationModel: AppGenerationModel = requestedRecords == nil ? appModel.generationModel
+                : (baseParams.trellisSettings != nil ? .trellis2
+                    : (baseParams.tripoSettings == nil ? .shapE : .tripoSR))
             let batchSize = baseParams.batchSize
             let stamp = DirectorSession.stamp(
                 forPrompt: promptText,
@@ -182,6 +183,7 @@ class ContentViewModel {
                 let progressInterval = baseParams.enableLivePartials ? 5 : 0
                 let applyLivePartials = baseParams.enableLivePartials
                 let meshResults: [MeshResult]
+                var materialMesh: PreparedMaterialMesh?
 
                 // @Sendable so this can cross into MLX `withError` (which is @concurrent).
                 // UI updates hop back to the main actor inside the Task.
@@ -233,8 +235,10 @@ class ContentViewModel {
                 }
 
                 if inputMode == .image {
-                    appModel.progressPhaseLabel = generationModel == .tripoSR
-                        ? "Loading TripoSR model…" : "Downloading image model…"
+                    appModel.progressPhaseLabel = generationModel == .trellis2
+                        ? "Loading TRELLIS.2 model…"
+                        : (generationModel == .tripoSR
+                            ? "Loading TripoSR model…" : "Downloading image model…")
                     if generationModel == .shapE {
                         try await GenerationSessionStore.shared.prepareImageWeights()
                     }
@@ -250,7 +254,27 @@ class ContentViewModel {
                         return
                     }
 
-                    if let settings = baseParams.tripoSettings {
+                    if let trellis = baseParams.trellisSettings {
+                        // TRELLIS.2 conditions on an alpha cutout; the
+                        // runtime crops to the alpha bbox itself, so the
+                        // fill ratio only needs the subject isolated.
+                        appModel.progressPhaseLabel = "Preparing image…"
+                        guard let imageForTrellis = try await ImageBackgroundRemoval.foregroundCutout(from: cgImage, ratio: 0.85) else {
+                            throw NSError(domain: "Mesquette.ImagePreparation", code: 1, userInfo: [
+                                NSLocalizedDescriptionKey: "Couldn’t isolate the object. Try a photo with a simpler background."
+                            ])
+                        }
+                        let trellisMesh = try await withMLXError {
+                            try await GenerationSessionStore.shared.trellisMesh(
+                                cgImage: imageForTrellis,
+                                settings: trellis,
+                                seed: baseParams.seed,
+                                progress: progressHandler
+                            )
+                        }
+                        meshResults = [trellisMesh.preview]
+                        materialMesh = trellisMesh.materialMesh
+                    } else if let settings = baseParams.tripoSettings {
                         // TripoSR reconstructs density from the silhouette, so
                         // it needs the upstream contract: alpha cutout cropped
                         // to the foreground (the app's white composite for
@@ -315,8 +339,9 @@ class ContentViewModel {
                         )
                     }
                 } else {
-                    // TripoSR has no text path; the picker forces image mode,
-                    // so this is unreachable unless state was restored oddly.
+                    // Image-only models (TripoSR, TRELLIS.2) have no text
+                    // path; the picker forces image mode, so this is
+                    // unreachable unless state was restored oddly.
                     throw GenerationLoadError.bundleNotFound
                 }
 
@@ -330,6 +355,7 @@ class ContentViewModel {
                     ids: recordIDs,
                     status: .completed,
                     meshResults: meshResults,
+                    materialMesh: materialMesh,
                     persistFinal: true
                 )
 
@@ -372,6 +398,7 @@ class ContentViewModel {
         ids: [UUID],
         status: GenerationRecord.Status,
         meshResults: [MeshResult]? = nil,
+        materialMesh: PreparedMaterialMesh? = nil,
         persistFinal: Bool = false
     ) {
         for (i, id) in ids.enumerated() {
@@ -384,6 +411,7 @@ class ContentViewModel {
             if let results = alignedResults, i < results.count {
                 let mesh = results[i]
                 record.latestMesh = mesh
+                record.materialMesh = persistFinal && ids.count == 1 ? materialMesh : nil
                 // Partials have tiny AABBs and would over-scale; wait for the final mesh.
                 if persistFinal {
                     if let raw = record.suggestedScale,

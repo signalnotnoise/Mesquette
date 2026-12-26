@@ -8,6 +8,7 @@ import Metal
 import MetalKit
 import MLX
 import MLX3DRuntime
+import struct MLX3DRuntime.Mesh
 import FLiToRuntime
 @testable import Mesquette
 
@@ -180,6 +181,55 @@ final class FLiToStudioTests: XCTestCase {
         target.getBytes(&result, bytesPerRow: 129 * 4, from: MTLRegionMake2D(0, 0, 129, 129), mipmapLevel: 0)
         return result
     }
+
+    #if MLX_PBR && HYBRID_LOD
+    func testTrellisOpaquePixelsInBlendMaterialKeepNearestSurface() async throws {
+        let renderer = try await GaussianRenderer.empty()
+        // Front red triangle is submitted first. The rear green triangle must stay hidden.
+        let source = Mesh(
+            positions: [-1,-0.2,-1, 1,-0.2,-1, 0,-0.2,1, -1,0.2,-1, 1,0.2,-1, 0,0.2,1],
+            faces: [0,1,2, 3,4,5], vertexColors: [1,0,0, 1,0,0, 1,0,0, 0,1,0, 0,1,0, 0,1,0],
+            pbr: MeshPBR(materials: [.init(alphaMode: .blend)], opacity: Array(repeating: 1, count: 6)))
+        let result = try GenerationSessionStore.prepareTrellisMesh(source)
+        let triangles = try XCTUnwrap(result.materialMesh?.triangles)
+        let geometry = try XCTUnwrap(SceneKitStudio.makeGeometry(from: result.preview, shadingMode: .flat))
+        geometry.preparedTriangles = triangles
+        let mesh = try XCTUnwrap(GaussianRenderer.Mesh(id: UUID(), node: SCNNode(geometry: geometry)))
+        let front = try await pixels(renderer, scene: [mesh])
+        let rear = try await pixels(renderer, yaw: .pi, scene: [mesh])
+        let i = (64 * 129 + 64) * 4
+        XCTAssertGreaterThan(front[i+2], front[i+1])
+        XCTAssertGreaterThan(rear[i+1], rear[i+2])
+    }
+
+    func testCombinedMaterialResponse() async throws {
+        let renderer = try await GaussianRenderer.empty()
+        func render(_ material: PBRMaterial, interactive: Bool = false) async throws -> [UInt8] {
+            let source = Mesh(
+                positions: [-1,0,-1, 1,0,-1, 0,0,1], faces: [0,1,2],
+                vertexColors: Array(repeating: 0.6, count: 9),
+                pbr: MeshPBR(materials: [material], metallic: [1,1,1], roughness: [1,1,1])
+            )
+            let result = try GenerationSessionStore.prepareTrellisMesh(source)
+            let geometry = try XCTUnwrap(SceneKitStudio.makeGeometry(from: result.preview, shadingMode: .flat))
+            geometry.preparedTriangles = try XCTUnwrap(result.materialMesh?.triangles)
+            let mesh = try XCTUnwrap(GaussianRenderer.Mesh(id: UUID(), node: SCNNode(geometry: geometry)))
+            let bgra = try await pixels(renderer, interactive: interactive, scene: [mesh])
+            let center = (64 * 129 + 64) * 4
+            return Array(bgra[center..<(center + 3)])
+        }
+        let matte = try await render(.init(metallicFactor: 0, roughnessFactor: 0.85))
+        let metal = try await render(.init(metallicFactor: 1, roughnessFactor: 0.85))
+        let polished = try await render(.init(metallicFactor: 1, roughnessFactor: 0.1))
+        XCTAssertNotEqual(matte, metal)
+        XCTAssertNotEqual(metal, polished)
+        let glow = PBRMaterial(baseColorFactor: .zero, emissiveFactor: [1,0,0])
+        let capture = try await render(glow)
+        let viewport = try await render(glow, interactive: true)
+        XCTAssertGreaterThan(capture[2], capture[0])
+        XCTAssertEqual(capture, viewport)
+    }
+    #endif
 
     func testMeshAndSplatOcclusionReversesOnOrbit() async throws {
         let positions: [Float] = [-1,-1,0, 1,-1,0, 0,1,0]
@@ -454,6 +504,86 @@ final class FLiToStudioTests: XCTestCase {
         XCTAssertTrue(model.isDirectorBusy)
     }
 
+    #if HYBRID_ANIMATION
+    func testCombinedMeshRigPlayback() async throws {
+        let server = StudioMCPServer()
+        let studio = FLiToStudio()
+        let coordinator = Mac3DPreviewView.Coordinator()
+        let view = SCNView()
+        let scene = SCNScene()
+        view.scene = scene
+        coordinator.scnView = view
+        server.coordinator = coordinator
+        studio.meshCoordinator = coordinator
+        server.splats = studio
+        server.allowScreenshots = true
+        let renderer = try await GaussianRenderer.empty()
+        studio.emptyRenderer = renderer
+        let canvas = GaussianViewport.Canvas(frame: NSRect(x: 0, y: 0, width: 320, height: 320), device: renderer.device)
+        canvas.isPaused = true
+        canvas.renderer = renderer
+        studio.canvas = canvas
+        typealias JSON = StudioMCPServer.JSON
+        @discardableResult
+        func call(_ name: String, _ args: JSON = [:], fails: Bool = false) async throws -> JSON {
+            let params: JSON = ["name": name, "arguments": args]
+            let body: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params]
+            let (_, data) = await server.rpc(try JSONSerialization.data(withJSONObject: body))
+            let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
+            let result = try XCTUnwrap(reply["result"] as? JSON)
+            XCTAssertEqual(result["isError"] as? Bool ?? false, fails, name)
+            return try XCTUnwrap((result["content"] as? [JSON])?.first)
+        }
+        try await call("setCombinedView", ["enabled": true])
+        canvas.applyEnvironment(studio)
+        let free = GenerationRecord(prompt: "arm")
+        let pinned = GenerationRecord(prompt: "fixture", pinID: UUID())
+        coordinator.pending = Mac3DPreviewView(records: [free, pinned], isLocked: false, dragVertical: false, resetTrigger: 0)
+        let positions: [Float] = [-1,-1,0, 1,-1,0, 0,1,0]
+        let vertices = SCNGeometrySource(data: positions.withUnsafeBytes { Data($0) },
+            semantic: .vertex, vectorCount: 3, usesFloatComponents: true, componentsPerVector: 3,
+            bytesPerComponent: 4, dataOffset: 0, dataStride: 12)
+        let face = SCNGeometryElement(indices: [Int32(0),1,2], primitiveType: .triangles)
+        let geometry = SCNGeometry(sources: [vertices], elements: [face])
+        for record in [free, pinned] {
+            let node = SCNNode(geometry: geometry)
+            node.simdPosition.x = record.id == free.id ? 1 : -1
+            scene.rootNode.addChildNode(node)
+            coordinator.addedNodes[record.id] = node
+        }
+        let axis: JSON = ["motion":"rotation","axis":[1,0,0],"min":0,"max":1.6]
+        let arm: JSON = ["id":"arm","asset":"part","joint":["pivot":[0,0,0],"axes":[axis]],
+                         "rest":["translation":[0,1,0],"rotation":[0,0,0,1],"scale":1]]
+        let definition = ["nodes":[arm]]
+        let initial = try await call("takeScreenshot")
+        try await call("applyRig", ["definition":definition,"bindings":["arm":free.id.uuidString]])
+        let keys: [JSON] = [["time":0,"pose":["joints":["arm":[0]]]],
+                            ["time":1,"pose":["joints":["arm":[1.5]]]]]
+        try await call("applyRigClip", ["clip":["keys":keys,"loop":true]])
+        try await call("seekAnimation", ["time":0.8])
+        let moved = try await call("takeScreenshot")
+        XCTAssertNotEqual(initial["data"] as? String, moved["data"] as? String)
+        XCTAssertEqual(coordinator.addedNodes[free.id]?.simdPosition, SIMD3<Float>(1,0,0))
+        try await call("applyRig", ["definition":definition,"bindings":["arm":pinned.id.uuidString]], fails: true)
+        XCTAssertNotNil(studio.animation?.rig?.player)
+        try await call("removeRig")
+        let restored = try await call("takeScreenshot")
+        XCTAssertEqual(initial["data"] as? String, restored["data"] as? String)
+        let source = try FLiToGaussianArrays(xyz: [0,0,0], scaling: [1,1,1],
+            quaternion: [1,0,0,0], opacity: [1], rgbSH: [0,0,0], shDegree: 0)
+        let id = UUID()
+        studio.result = SplatPreview(objects: [.init(id: id, source: source)])
+        let child: JSON = ["id":"tip","asset":"splat","parent":"arm"]
+        try await call("applyRig", ["definition":["nodes":[arm,child]],
+                                    "bindings":["arm":free.id.uuidString,"tip":id.uuidString]])
+        try await call("setJoint", ["node":"arm","values":[0.6]])
+        XCTAssertEqual(try studio.animation?.sample(0).count, 2)
+        coordinator.addedNodes[free.id]?.isHidden = true
+        try await call("getRig")
+        XCTAssertNil(studio.animation)
+    }
+    #endif
+
     func testGaussianViewportTools() async throws {
         let server = StudioMCPServer()
         let studio = FLiToStudio()
@@ -581,6 +711,17 @@ final class FLiToStudioTests: XCTestCase {
         XCTAssertEqual(first["data"] as? String, repeatFrame["data"] as? String)
         try await call("removeAnimation")
         try await call("setAfterburners", ["id":id.uuidString, "nozzles":[], "plume":[0,0,0]])
+        try await call("setSceneEffects", ["fog":0,"haze":0,"clouds":0,"rain":0,"snow":0,"lightning":0,"emitters":[]])
+        let slide: JSON = ["motion":"translation","axis":[0,1,0],"min":0,"max":0.01]
+        let node: JSON = ["id":"part","asset":"source","joint":["pivot":[0,0,0],"axes":[slide]]]
+        try await call("applyRig", ["definition":["nodes":[node]],"bindings":["part":id.uuidString]])
+        let restShot = try await call("takeScreenshot")
+        try await call("setJoint", ["node":"part","values":[0.004]])
+        let movedShot = try await call("takeScreenshot")
+        XCTAssertNotEqual(restShot["data"] as? String, movedShot["data"] as? String)
+        try await call("removeRig")
+        let releasedShot = try await call("takeScreenshot")
+        XCTAssertEqual(restShot["data"] as? String, releasedShot["data"] as? String)
         #endif
         try await call("setSceneEffects", ["fog":0,"haze":0,"clouds":0,"rain":0,"snow":0,"lightning":0,"emitters":[]])
         XCTAssertNotNil(NSImage(data: try XCTUnwrap(Data(base64Encoded: encoded))))
@@ -685,10 +826,41 @@ final class FLiToStudioTests: XCTestCase {
         try check(5_000_000)
         XCTAssertThrowsError(try check(5_000_000, available: 2 << 30))
         try check(5_000_000, copying: false, available: 2 << 30)
-        XCTAssertThrowsError(try check(5_000_000, buffer: 512 << 20))
+        // GPU rgbSH uses Float16 (96 B/splat at degree 3 -> 480 MB for 5M splats),
+        // so cap maxBuffer at 256 MiB to trigger the single-buffer limit.
+        XCTAssertThrowsError(try check(5_000_000, buffer: 256 << 20))
         XCTAssertThrowsError(try check(5_000_000, export: true, available: 3 << 30))
         XCTAssertThrowsError(try check(Int.max))
     }
+
+    #if HYBRID_ANIMATION
+    func testPreparedCloudsMatchesCombinedRendering() async throws {
+        let partA = try FLiToGaussianArrays(
+            xyz: [0.2, -0.15, 0], scaling: [0.18, 0.2, 0.18], quaternion: [1, 0, 0, 0],
+            opacity: [0.9], rgbSH: [2, -2, -2, 0.1, 0, 0, 0, 0.2, 0, -0.2, 0, 0], shDegree: 1
+        )
+        let partB = try FLiToGaussianArrays(
+            xyz: [-0.2, 0.15, 0.05], scaling: [0.2, 0.18, 0.2], quaternion: [1, 0, 0, 0],
+            opacity: [0.85], rgbSH: [-2, -2, 2, -0.1, 0.2, 0, 0, 0, 0.1, 0.15, 0, 0], shDegree: 1
+        )
+        let scene = SplatPreview(objects: [
+            .init(id: UUID(), source: partA),
+            .init(id: UUID(), source: partB),
+        ])
+        let (prepared, clouds) = try await scene.preparedClouds()
+        XCTAssertEqual(clouds.count, 2)
+        XCTAssertNotNil(prepared.objects[0].cloud)
+        XCTAssertNotNil(prepared.objects[1].cloud)
+        let multi = try await GaussianRenderer.prepare(clouds)
+        let combinedArrays = try await scene.combined(local: true)
+        let single = try await GaussianRenderer.prepare(combinedArrays)
+        XCTAssertEqual(multi.minimum, single.minimum)
+        XCTAssertEqual(multi.maximum, single.maximum)
+        let multiPixels = try await pixels(multi)
+        let singlePixels = try await pixels(single)
+        XCTAssertEqual(multiPixels, singlePixels)
+    }
+    #endif
 
     func testCancelledGPUWaitDoesNotBlockNextLoad() async throws {
         let store = GenerationSessionStore()

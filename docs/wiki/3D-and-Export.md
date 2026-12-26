@@ -18,6 +18,39 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
 - `Packages/RealityKitContent` is static table scenery only; generated
   meshes never enter it.
 
+## TRELLIS.2 materials
+
+The project enables `MLX_PBR` and `HYBRID_LOD` through HybridMetal.xcconfig.
+The released TRELLIS.2 0.2.0 provider uses MLX3DRuntime 0.6.0 and
+HybridMetal 0.2.0 renders the resulting materials. No local overrides are
+needed for these three dependencies.
+
+`GenerationSessionStore.prepareTrellisMesh` converts native positions and
+normals from (x, y, z) to (x, z, −y) in the preview tensors. Bounds use the
+same table coordinates. Triangle winding and node transforms stay unchanged.
+Combined Metal applies its usual table-to-world transform. The app validates
+the material data and keeps
+the original material mesh on the final in-memory record. SceneKit uses linear
+RGBA and a pair of scalar coordinates sampling a two-texel grayscale ramp for
+metallic and roughness. This covers TRELLIS.2's single vertex material. Texture
+maps and material subsets are available in combined Metal and history USDZ. The temporary
+preview plist, OBJ, immersive color atlas and MCP viewport
+snapshot do not carry the full material. Export USDZ from history to retain it.
+The runtime converts native Z-up coordinates to Y-up at export.
+
+In the Mac combined view, the renderer selects detail per instance. The
+generation actor prepares validated triangle buffers once, sharing positions
+and indices with the preview. Raw sRGB, opacity, metallic, roughness, normals,
+authored UVs, face material IDs, occlusion and emission survive the bridge
+when provided. SceneKit ramp coordinates are excluded. The bridge maps each runtime material to a
+`TriangleMaterial` in the same order, preserving face IDs and shared PNG indices.
+Base color and emission textures use sRGB. Scalar maps select a linear R, G, B
+or A channel. Normal scale, occlusion strength, factors, alpha mode and mask
+cutoff travel with each material. TRELLIS.2 currently supplies vertex colors,
+metallic, roughness and opacity under a single blend material. A mesh with
+no PBR data stays on the legacy path. A completed LOD requests a redraw even when
+paused. Captures bypass simplified levels and history export uses the source.
+
 ## Core Contracts & Invariants
 
 - **Coordinate space, everywhere:** meters on a table, **+X right, +Z
@@ -34,7 +67,7 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
   airborne pins. The wrapper keeps an identity pivot so scale and rotation
   apply to the offset as well as the vertices. Mesh replacement recomputes
   the offset from raw geometry and preserves the wrapper transform.
-- **Vertex colors are the only texture.** Meshes carry an optional `RGBA`
+- **Legacy mesh colors.** Meshes carry an optional `RGBA`
   vertex channel (`Float` ×4/vertex). SceneKit shades it natively
   (`SCNGeometrySource` `.color`). RealityKit cannot, so
   `ShapEMeshAdapter` bakes per-triangle colors into a texture atlas
@@ -119,3 +152,17 @@ subsystem only realizes them. Topology: [`docs/knowledge-graph.md`](../knowledge
   immersive staging, or shading modes. Those are verified
   manually in-app; macOS build is the only gate that runs today, and the
   unit tests run on macOS (see AGENTS Verify).
+
+### Rigid parts in the Mac development workspace
+
+The original formation tracks inherit transforms but cannot enforce mechanical limits or release a prop. SpatialRig owns these constraints. StudioRig translates sampled world transforms into HybridMetal Gaussian ranges and per-instance mesh matrices. The mesh matrix rotates and scales around the placement anchor and preserves the inner floor offset. Framing and mesh exports use the base transforms. This keeps the package independent of the renderer and avoids a second playback clock or a CPU pass over splats. The renderer converts the package's XYZW quaternion through simd_quatf to WXYZ. Scale multiplies source scale. Translation overrides placement by subtracting the stored base position from the sampled position.
+
+This first-party Swift 6 package lives at ../spatial-rig-swift relative to the checkout. Xcode resolves it locally even when the development tools are disabled. It uses Apple simd, has no external dependencies, and has no published license or version pin yet. Keep it local pending release review. Only the Mac development build uses the bridge. iOS and visionOS have no rig UI or MCP changes.
+
+On Mac, **Write token.txt** opts into a private file in the app container. Use **Copy path** to configure the client as described in the [MCP guide](../MCP.md#connect).
+
+The existing local MCP opt-in controls rig edits. Bindings accept loaded Gaussian IDs and visible unpinned mesh IDs in Combined view. Mesh-only rigs work without a Gaussian preview. Hiding or pinning a bound mesh or leaving Combined view clears the mesh rig. Node, key and data limits bound evaluation. The rig and ordinary animation occupy the same timeline slot. Manual edits freeze its sampled state. Per-frame effects can also sample prior poses for trails. Removing a rig or a bound object drops the timeline without baking transforms into source arrays, pins, mesh records or PLY. Disable HYBRID_ANIMATION to roll back the feature. See [MCP examples](../MCP.md#spatialrig-articulation).
+
+### Timed prop handoffs
+
+Manual socket edits discard the active timeline. For a grasp that survives seeking and looping, SpatialRig validates attachment changes at key times and caches the resulting hierarchies. The existing dev-only applyRigClip transport limits this to 32 changes per clip. The declared grip offset must align with the free prop before attachment. Release retains its world transform. These events require no new permission, mesh mutation, GPU pass or per-frame network round trip. Omit events for ordinary pose playback. The local package and app must be updated together.

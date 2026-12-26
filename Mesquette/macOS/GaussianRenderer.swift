@@ -14,7 +14,20 @@ extension GaussianRenderer {
 }
 
 extension SCNGeometry: @retroactive TriangleGeometry {
+    #if MLX_PBR && HYBRID_LOD
+    @MainActor private static var triangleKey: UInt8 = 0
+
+    /// The same geometry is reused for director copies and animated instances.
+    @MainActor var preparedTriangles: TriangleData? {
+        get { objc_getAssociatedObject(self, &Self.triangleKey) as? TriangleData }
+        set { objc_setAssociatedObject(self, &Self.triangleKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+    #endif
+
     public func triangleData() throws -> TriangleData {
+        #if MLX_PBR && HYBRID_LOD
+        if let preparedTriangles { return preparedTriangles }
+        #endif
         let color = sources(for: .color).first
         guard let source = sources(for: .vertex).first, source.dataStride == 12,
               source.dataOffset == 0, source.data.count == source.vectorCount * 12,
@@ -27,6 +40,23 @@ extension SCNGeometry: @retroactive TriangleGeometry {
 }
 
 extension GaussianRenderer.Mesh {
+    #if HYBRID_ANIMATION
+    /// Apply the rig around the placement anchor, retaining the inner floor offset and source basis.
+    @MainActor func applying(_ pose: StudioAnimation.Pose) -> Self {
+        guard let source = geometry as? SCNGeometry else { return self }
+        var delta = simd_float4x4(pose.rotation)
+        delta.columns.0 *= pose.scale
+        delta.columns.1 *= pose.scale
+        delta.columns.2 *= pose.scale
+        let destination = anchor + pose.offset
+        delta.columns.3 = SIMD4(destination - pose.vector(anchor), 1)
+        let (a, b) = source.boundingBox
+        return Self(id: id, geometry: source, minimum: SIMD3(Float(a.x), Float(a.y), Float(a.z)),
+                    maximum: SIMD3(Float(b.x), Float(b.y), Float(b.z)), model: delta * model,
+                    anchor: destination, scale: scale * pose.scale)
+    }
+    #endif
+
     @MainActor init?(id: UUID, node: SCNNode) {
         let inner = node.childNode(withName: "sit-mesh", recursively: false) ?? node
         guard let geometry = inner.geometry, !inner.isHidden else { return nil }
@@ -53,7 +83,15 @@ struct GaussianViewport: NSViewRepresentable {
             didSet { if oldValue != combinedView { needsDisplay = true } }
         }
         weak var studio: FLiToStudio?
-        var renderer: GaussianRenderer?
+        var renderer: GaussianRenderer? {
+            didSet {
+                #if HYBRID_LOD
+                guard oldValue !== renderer else { return }
+                oldValue?.onMeshLODReady = nil
+                renderer?.onMeshLODReady = { [weak self] in self?.needsDisplay = true }
+                #endif
+            }
+        }
         var skybox = false {
             didSet { if skybox != oldValue { needsDisplay = true } }
         }
@@ -96,13 +134,22 @@ struct GaussianViewport: NSViewRepresentable {
         private func render(_ target: MTLTexture, renderer: GaussianRenderer, interactive: Bool,
                             angle: (yaw: Float, pitch: Float)? = nil, hour: Float? = nil) throws -> MTLCommandBuffer {
             let now = CACurrentMediaTime()
+            let meshes = studio?.visibleMeshes ?? []
+            #if HYBRID_ANIMATION
+            studio?.invalidateMissingRigMeshes(meshes)
+            #endif
             let animation = studio?.animation
             let t = animation?.time(at: now) ?? 0
             var positions: [UUID: SIMD3<Float>] = [:]
-            if animation?.clip.parents?.isEmpty == false, let scene = studio?.result {
+            if animation != nil, let scene = studio?.result {
                 positions = Dictionary(uniqueKeysWithValues: scene.objects.map { ($0.id, $0.position) })
             }
-            let poses = animation?.sample(t, positions: positions) ?? [:]
+            #if HYBRID_ANIMATION
+            if animation?.rig?.meshAnchors.isEmpty == false {
+                for mesh in meshes { positions[mesh.id] = mesh.anchor }
+            }
+            #endif
+            let poses = try animation?.sample(t, positions: positions) ?? [:]
             let key = animation?.camera(at: t)
             if interactive, let animation, animation.playing, t >= animation.clip.duration {
                 studio?.animation?.pause(at: now)
@@ -111,13 +158,15 @@ struct GaussianViewport: NSViewRepresentable {
             let y = angle.map { $0.yaw * .pi / 180 } ?? key.map { $0.x * .pi / 180 } ?? yaw
             let p = angle.map { $0.pitch * .pi / 180 } ?? key.map { $0.y * .pi / 180 } ?? pitch
             let z = angle == nil ? (key?.z ?? zoom) : 1
-            let meshes = studio?.visibleMeshes ?? []
             let lightHour = hour ?? studio?.currentHour() ?? displayHour
             #if HYBRID_ANIMATION
             let transforms = studio?.result?.transforms(poses) ?? []
+            let animatedMeshes = poses.isEmpty ? meshes : meshes.map { mesh in
+                poses[mesh.id].map { mesh.applying($0) } ?? mesh
+            }
             let command = try renderer.frame(texture: target, yaw: y, pitch: p, zoom: z, skybox: skybox,
                 waterLevel: waterLevel, surface: surface, lightStrength: lightStrength, settings: environment,
-                time: animation == nil ? seconds : Float(t), hour: lightHour, interactive: interactive, scene: meshes, background: clearColor,
+                time: animation == nil ? seconds : Float(t), hour: lightHour, interactive: interactive, scene: animatedMeshes, background: clearColor,
                 transforms: transforms, framingBounds: studio?.framing(renderer, meshes),
                 animated: animation?.playing == true && t < (animation?.clip.duration ?? 0))
             #else

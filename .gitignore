@@ -55,3 +55,8 @@ runtime_bundle/
 
 # Legacy FLiTo research weights (excluded from all builds)
 /Mesquette/flito-1step-mlx/
+
+# Local model bundle and profiler output
+/trellis2-mlx/
+/*.trace/
+/default.profraw

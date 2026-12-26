@@ -17,6 +17,7 @@ nonisolated enum HFBundleError: Error, LocalizedError, Sendable {
     case checksumMismatch(String)
     case httpStatus(Int, String)
     case insufficientCoverage(String)
+    case dinoAccessRequired(String)
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +26,7 @@ nonisolated enum HFBundleError: Error, LocalizedError, Sendable {
         case .checksumMismatch(let path): return "Checksum mismatch for \(path)."
         case .httpStatus(let code, let path): return "HTTP \(code) downloading \(path)."
         case .insufficientCoverage(let what): return "Published bundle manifest is incomplete: \(what)."
+        case .dinoAccessRequired(let detail): return detail
         }
     }
 }
@@ -286,6 +288,113 @@ nonisolated enum HFBundleDownloader {
         return weights
     }
 
+    // MARK: - TRELLIS.2 bundle and DINOv3 conditioner
+
+    /// Public MIT Q8 bundle (formatVersion 2) published for the
+    /// trellis.2-mlx-swift runtime. DINOv3 is deliberately NOT in this
+    /// repo (Meta-gated, separately licensed); see `resolveDINOv3Weights`.
+    static let trellis2RepoID = "signalNotNoise/trellis2-mlx"
+    /// Published Q8 bundle-v2 commit (verified against the repo's
+    /// `checksums.sha256` at publish time; bump only with a re-verified upload).
+    static let trellis2Revision = "c2856a15023b301726720d975f757f2ea4d00e35"
+    static let dinoRepoID = "facebook/dinov3-vitl16-pretrain-lvd1689m"
+    static let dinoWeightsFile = "model.safetensors"
+
+    static func trellis2SnapshotURL() -> URL {
+        downloadBase.appendingPathComponent("models", isDirectory: true)
+            .appendingPathComponent(trellis2RepoID, isDirectory: true)
+    }
+
+    /// Verified local TRELLIS.2 bundle directory, if a previous resolve stamped it.
+    static func verifiedTRELLIS2BundleURL() -> URL? {
+        let dir = trellis2SnapshotURL()
+        let stamp = dir.appendingPathComponent(".mesquette-verified-\(trellis2Revision)")
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("manifest.json").path),
+              FileManager.default.fileExists(atPath: stamp.path) else { return nil }
+        return dir
+    }
+
+    /// Download (or reuse) the TRELLIS.2 Q8 bundle. The repo's
+    /// `checksums.sha256` is the trust anchor and defines the file list;
+    /// `fetchFiles` verifies every digest.
+    static func resolveTRELLIS2Bundle(progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+        if let local = verifiedTRELLIS2BundleURL() { return local }
+        let bundle = trellis2SnapshotURL()
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try await fetchFiles(
+            repoID: trellis2RepoID, revision: trellis2Revision,
+            entries: [ChecksumEntry(path: "checksums.sha256", digest: "")],
+            into: bundle, progress: nil
+        )
+        let all = try checksumEntries(
+            in: String(contentsOf: bundle.appendingPathComponent("checksums.sha256"), encoding: .utf8))
+        let wanted = all.filter {
+            $0.path == "manifest.json" || $0.path == "normalization.json"
+                || $0.path == "pipeline.json" || $0.path.hasPrefix("weights/")
+        }
+        guard wanted.contains(where: { $0.path == "manifest.json" }),
+              wanted.filter({ $0.path.hasPrefix("weights/") }).count == 8 else {
+            throw HFBundleError.insufficientCoverage("TRELLIS.2 bundle file list")
+        }
+        try await fetchFiles(
+            repoID: trellis2RepoID, revision: trellis2Revision,
+            entries: wanted, into: bundle, progress: progress
+        )
+        try Data().write(to: bundle.appendingPathComponent(".mesquette-verified-\(trellis2Revision)"))
+        return bundle
+    }
+
+    static func dinoSnapshotURL() -> URL {
+        downloadBase.appendingPathComponent("models", isDirectory: true)
+            .appendingPathComponent(dinoRepoID, isDirectory: true)
+    }
+
+    /// Verified local DINOv3 weights file, if a previous resolve stamped it.
+    static func verifiedDINOv3WeightsURL() -> URL? {
+        let weights = dinoSnapshotURL().appendingPathComponent(dinoWeightsFile)
+        let stamp = dinoSnapshotURL().appendingPathComponent(".mesquette-verified-dinov3")
+        guard FileManager.default.fileExists(atPath: weights.path),
+              FileManager.default.fileExists(atPath: stamp.path) else { return nil }
+        return weights
+    }
+
+    /// Download (or reuse) the gated DINOv3 ViT-L/16 conditioner weights
+    /// with the user's own Hugging Face token (`HF_TOKEN` environment
+    /// variable). DINOv3 is licensed by Meta and gated per account:
+    /// access must be requested and approved at
+    /// https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m
+    /// before any token works. Without a token or approval this fails
+    /// with instructions instead of pretending to be a network error.
+    static func resolveDINOv3Weights(progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+        if let local = verifiedDINOv3WeightsURL() { return local }
+        guard let token = ProcessInfo.processInfo.environment["HF_TOKEN"], !token.isEmpty else {
+            throw HFBundleError.dinoAccessRequired(
+                "TRELLIS.2 needs Meta's DINOv3 conditioner, which is gated and cannot be "
+                    + "redistributed. Request access at huggingface.co/facebook/"
+                    + "dinov3-vitl16-pretrain-lvd1689m, then launch Mesquette with your "
+                    + "Hugging Face token in the HF_TOKEN environment variable.")
+        }
+        let dir = dinoSnapshotURL()
+        do {
+            try await fetchFiles(
+                repoID: dinoRepoID, revision: "main",
+                entries: [ChecksumEntry(path: dinoWeightsFile, digest: "")],
+                into: dir, progress: progress, authorization: "Bearer \(token)"
+            )
+        } catch HFBundleError.httpStatus(let code, _) where code == 401 || code == 403 {
+            throw HFBundleError.dinoAccessRequired(
+                "Hugging Face refused the DINOv3 download (HTTP \(code)). The token's "
+                    + "account needs Meta's approval at huggingface.co/facebook/"
+                    + "dinov3-vitl16-pretrain-lvd1689m before DINOv3 can be downloaded.")
+        }
+        let weights = dir.appendingPathComponent(dinoWeightsFile)
+        guard FileManager.default.fileExists(atPath: weights.path) else {
+            throw HFBundleError.missingFile(dinoWeightsFile)
+        }
+        try Data().write(to: dir.appendingPathComponent(".mesquette-verified-dinov3"))
+        return weights
+    }
+
     /// Download (or reuse) the pinned public bundle and verify it.
     /// Returns a directory ShapERuntime can treat as `modelBundleURL`.
     static func resolveBundle(scope: HFBundleScope, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
@@ -429,9 +538,15 @@ nonisolated enum HFBundleDownloader {
 
     /// Best-effort per-file sizes for byte-accurate progress; failures only
     /// degrade progress weighting, never correctness (digests still gate).
-    private static func fetchSizes(repoID: String, revision: String) async -> [String: Int64] {
-        guard let url = URL(string: "\(endpoint)/api/models/\(repoID)/revision/\(revision)?blobs=true"),
-              let (data, _) = try? await URLSession.shared.data(from: url),
+    private static func fetchSizes(
+        repoID: String, revision: String, authorization: String? = nil
+    ) async -> [String: Int64] {
+        guard let url = URL(string: "\(endpoint)/api/models/\(repoID)/revision/\(revision)?blobs=true") else {
+            return [:]
+        }
+        var request = URLRequest(url: url)
+        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let siblings = root["siblings"] as? [[String: Any]] else { return [:] }
         var sizes: [String: Int64] = [:]
@@ -452,10 +567,11 @@ nonisolated enum HFBundleDownloader {
         revision: String,
         entries: [ChecksumEntry],
         into bundle: URL,
-        progress: (@Sendable (Double) -> Void)?
+        progress: (@Sendable (Double) -> Void)?,
+        authorization: String? = nil
     ) async throws {
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
-        let sizes = await fetchSizes(repoID: repoID, revision: revision)
+        let sizes = await fetchSizes(repoID: repoID, revision: revision, authorization: authorization)
         let total = entries.reduce(Int64(0)) { $0 + (sizes[$1.path] ?? 0) }
         let byteProgress = ByteProgress(total: total > 0 ? total : Int64(entries.count), callback: progress)
         let useBytes = total > 0
@@ -484,7 +600,11 @@ nonisolated enum HFBundleDownloader {
                             continue
                         }
                         try Task.checkCancellation()
-                        let task = session.downloadTask(with: resolveURL(repoID: repoID, revision: revision, path: entry.path))
+                        var request = URLRequest(url: resolveURL(repoID: repoID, revision: revision, path: entry.path))
+                        if let authorization {
+                            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+                        }
+                        let task = session.downloadTask(with: request)
                         try await withTaskCancellationHandler {
                             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                                 delegate.register(taskID: task.taskIdentifier, destination: dest, path: entry.path, continuation: cont)

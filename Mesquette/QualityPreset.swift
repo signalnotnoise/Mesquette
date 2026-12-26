@@ -55,6 +55,19 @@ enum QualityPreset: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// TRELLIS.2 pipeline selected by this preset (`TrellisSettings.pipeline`
+    /// raw value). Evidence so far: `512` ran end-to-end in ~92 s Release in
+    /// trellis.2-mlx-swift validation, while `1024_cascade` took ~400 s and
+    /// peaked near 32 GB, so cascade is the opt-in high tier, never the
+    /// default. `1536_cascade` is not mapped: it has no production run yet.
+    var trellisPipeline: String {
+        switch self {
+        case .preview:  return "512"
+        case .standard: return "1024"
+        case .high:     return "1024_cascade"
+        }
+    }
+
     /// Live partial mesh extraction during sampling. Off for all presets by default
     /// (partials stack MLX + marching cubes + RealityKit and cause GPU hangs).
     var enableLivePartials: Bool { true }

@@ -574,12 +574,15 @@ struct ImageModelControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if appModel.generationModel == .tripoSR {
+            if appModel.generationModel == .trellis2 {
+                trellisControls
+            } else if appModel.generationModel == .tripoSR {
                 tripoControls
             } else {
                 shapEControls
             }
 
+            if appModel.generationModel != .trellis2 {
             Divider()
             let tripo = appModel.generationModel == .tripoSR
             let grid = tripo ? $appModel.tripoSettings.gridSize : $appModel.gridSize
@@ -611,9 +614,32 @@ struct ImageModelControls: View {
                 appModel.resetGenerationParameters()
             }
 #endif
+            }
         }
         .toggleStyle(.switch)
         .disabled(appModel.isGenerating || appModel.isProcessingImage)
+    }
+
+    private var trellisControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("TRELLIS.2 PBR generation", systemImage: "cube")
+                .font(.headline)
+            Picker("Pipeline", selection: $appModel.trellisSettings.pipeline) {
+                Text("512").tag("512")
+                Text("1024").tag("1024")
+                Text("1024 cascade").tag("1024_cascade")
+            }
+            .pickerStyle(.segmented)
+            Text("The Quality preset picks the pipeline (Preview 512 · Standard 1024 · High 1024 cascade); this picker overrides it. Higher pipelines are sharper but slower and use much more memory (cascade peaked near 32 GB in validation). 512 is the safe choice on smaller machines.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("First use downloads the 8 GB Q8 bundle. The DINOv3 conditioner is Meta-gated: your own Hugging Face token must be in the HF_TOKEN environment variable, and your account needs Meta's approval.")
+                .font(.caption).foregroundStyle(.secondary)
+#if !os(visionOS)
+            Button("Reset TRELLIS.2 settings") {
+                appModel.resetGenerationParameters()
+            }
+#endif
+        }
     }
 
     private var tripoControls: some View {

@@ -4,6 +4,7 @@ import HybridMetal
 import FLiToRuntime
 import MLX3DRuntime
 import SceneKit
+import MetalKit
 import Observation
 import Network
 @testable import Mesquette
@@ -11,6 +12,65 @@ import Network
 @MainActor
 final class StudioMCPTests: XCTestCase {
     typealias JSON = [String: Any]
+
+    func testViewportPixelSizing() async throws {
+        let server = StudioMCPServer()
+        let studio = FLiToStudio()
+        let coordinator = Mac3DPreviewView.Coordinator()
+        server.splats = studio
+        server.coordinator = coordinator
+        let window = NSWindow(contentRect: NSRect(x: 40, y: 80, width: 640, height: 480),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        func call(_ name: String, _ args: JSON = [:], fails: Bool = false) async throws -> JSON {
+            let params: JSON = ["name": name, "arguments": args]
+            let request: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params]
+            let (_, data) = await server.rpc(try JSONSerialization.data(withJSONObject: request))
+            let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
+            let result = try XCTUnwrap(reply["result"] as? JSON)
+            XCTAssertEqual(result["isError"] as? Bool ?? false, fails)
+            if fails { return [:] }
+            let body = try XCTUnwrap((result["content"] as? [JSON])?.first?["text"] as? String)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? JSON)
+        }
+        _ = try await call("getViewportSize", fails: true)
+        let scene = SCNView(frame: content.bounds)
+        scene.autoresizingMask = [.width, .height]
+        content.addSubview(scene)
+        coordinator.scnView = scene
+        let initial = try await call("getViewportSize")
+        XCTAssertEqual(initial["viewport"] as? String, "sceneKit")
+        let scale = Int(window.backingScaleFactor)
+        let resized = try await call("resizeViewport", ["width": 600 * scale, "height": 420 * scale])
+        XCTAssertEqual(resized["width"] as? Int, 600 * scale)
+        scene.removeFromSuperview()
+        let canvas = GaussianViewport.Canvas(frame: content.bounds, device: MTLCreateSystemDefaultDevice())
+        canvas.isPaused = true
+        canvas.autoresizingMask = [.width, .height]
+        studio.combinedView = true
+        canvas.combinedView = true
+        studio.canvas = canvas
+        content.addSubview(canvas)
+        for sidebar in [0, 180] {
+            canvas.frame = content.bounds
+            canvas.frame.size.width -= CGFloat(sidebar)
+            let request = ["width": (620 - sidebar) * scale, "height": (440 - sidebar / 2) * scale]
+            let result = try await call("resizeViewport", request)
+            XCTAssertEqual(result["viewport"] as? String, "combined")
+            XCTAssertEqual(result["width"] as? Int, request["width"])
+            let read = try await call("getViewportSize")
+            XCTAssertEqual(read["height"] as? Int, request["height"])
+            XCTAssertEqual(canvas.drawableSize.width, CGFloat(620 - sidebar) * window.backingScaleFactor)
+            XCTAssertEqual(content.bounds.width - canvas.frame.width, CGFloat(sidebar))
+        }
+        let original = window.frame
+        for invalid in [true, 0, 32.5, 16384, "400"] as [Any] {
+            _ = try await call("resizeViewport", ["width": invalid, "height": 400], fails: true)
+            XCTAssertEqual(window.frame, original)
+        }
+    }
 
     func testRendererQueriesAndGenerationControls() async throws {
         let server = StudioMCPServer()
@@ -123,11 +183,59 @@ final class StudioMCPTests: XCTestCase {
         clip["camera"] = [["time":0,"value":[0,0,1]],["time":2,"value":[180,20,3]]]
         try await call("applyAnimation", clip)
         try await call("seekAnimation", ["time":1])
-        XCTAssertEqual(studio.animation?.sample(1)[wing]?.offset, [1,0,0])
+        XCTAssertEqual(try studio.animation?.sample(1)[wing]?.offset, [1,0,0])
         XCTAssertEqual(studio.animation?.camera(at: 1), [90,10,2])
         clip["parents"] = [link,["child":aircraft.uuidString,"parent":wing.uuidString]]
         try await call("applyAnimation", clip, fails:true)
         XCTAssertEqual(studio.animation?.targets.count, 2)
+        let hinge: JSON = ["motion":"rotation","axis":[0,0,1],"min":-2,"max":2]
+        let rest: JSON = ["translation":[1,0,0],"rotation":[0,0,0,1],"scale":1]
+        let nodes: [JSON] = [
+            ["id":"base","asset":"housing","joint":["pivot":[0,0,0],"axes":[hinge]]],
+            ["id":"tip","parent":"base","socket":"grip","rest":rest],
+            ["id":"prop","asset":"blade"]
+        ]
+        let binding = ["base":aircraft.uuidString,"prop":wing.uuidString]
+        try await call("applyRig", ["definition":["nodes":nodes],"bindings":binding])
+        try await call("applyRig", ["definition":["nodes":nodes],"bindings":["base":wing.uuidString]], fails:true)
+        try await call("attachEntity", ["node":"prop","socket":"grip"])
+        try await call("setJoint", ["node":"base","values":[Double.pi / 2]])
+        try await call("setJoint", ["node":"base","values":[3]], fails:true)
+        let loaded = try await call("getRig")
+        XCTAssertEqual((loaded["parents"] as? [String:String])?["prop"], "tip")
+        let held = try XCTUnwrap(studio.animation?.sample(0)[wing])
+        XCTAssertLessThan(simd_distance(held.offset, [0,1,0]), 0.00001)
+        try await call("detachEntity", ["node":"prop"])
+        try await call("setPose", ["pose":["joints":["base":[0]]]])
+        XCTAssertEqual(try studio.animation?.sample(0)[wing]?.offset, held.offset)
+        let keys: [JSON] = [["time":0,"pose":["joints":["base":[0]]]],
+                            ["time":2,"pose":["joints":["base":[1]]]]]
+        try await call("applyRigClip", ["clip":["keys":keys,"loop":false]])
+        try await call("seekAnimation", ["time":1])
+        let sampled = try await call("getPose")
+        let joints = (sampled["pose"] as? JSON)?["joints"] as? [String:[Double]]
+        XCTAssertEqual(joints?["base"], [0.5])
+        let grasp: JSON = ["action":"attach","node":"prop","socket":"grip"]
+        let release: JSON = ["action":"detach","node":"prop"]
+        let handoff: [JSON] = [
+            ["time":0,"pose":["joints":["base":[0]]]],
+            ["time":1,"pose":["joints":["base":[Double.pi / 2]]],"attachment":grasp],
+            ["time":2,"pose":["joints":["base":[0]]],"attachment":release],
+            ["time":3,"pose":["joints":["base":[1]]]]
+        ]
+        try await call("applyRigClip", ["clip":["keys":handoff,"loop":false]])
+        try await call("seekAnimation", ["time":3])
+        let dropped = try XCTUnwrap(studio.animation?.sample(3)[wing])
+        XCTAssertLessThan(simd_distance(dropped.offset, [1,0,0]), 0.00001)
+        let free = try await call("getRig")
+        XCTAssertNil((free["parents"] as? [String:String])?["prop"])
+        try await call("seekAnimation", ["time":1.5])
+        let grabbed = try await call("getRig")
+        XCTAssertEqual((grabbed["parents"] as? [String:String])?["prop"], "tip")
+        try await call("removeRig")
+        XCTAssertNil(studio.animation)
+        XCTAssertEqual(studio.result?.objects.map(\.position), [.zero,.zero])
+        try await call("applyRig", ["definition":["nodes":nodes],"bindings":binding])
         studio.result?.objects.removeLast()
         XCTAssertNil(studio.animation)
         clip["tracks"] = []
@@ -152,11 +260,14 @@ final class StudioMCPTests: XCTestCase {
     }
 
     func testLocalTransport() async throws {
-        // A test listener must never overwrite a running studio's bookmarked token file.
+        // A test listener must never overwrite a running studio's token file.
         let suite = "StudioMCPTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let server = StudioMCPServer(tokenFile: StudioMCPTokenFile(defaults: defaults))
+        let support = URL.applicationSupportDirectory.appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: support) }
+        let server = StudioMCPServer(tokenFile: StudioMCPTokenFile(defaults: defaults, supportDirectory: support))
         defer { server.stop() }
         let ready = expectation(description: "Listener bound")
         server.start(port: .any)
@@ -185,7 +296,10 @@ final class StudioMCPTests: XCTestCase {
             return try XCTUnwrap(json["result"] as? JSON)
         }
         _ = try await send("initialize", status: 401)
-        request.setValue("Bearer \(server.token)", forHTTPHeaderField: "Authorization")
+        server.enableTokenFile()
+        let path = try XCTUnwrap(server.tokenFileDisplayPath)
+        let saved = try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .newlines)
+        request.setValue("Bearer \(saved)", forHTTPHeaderField: "Authorization")
         request.setValue("https://example.org", forHTTPHeaderField: "Origin")
         _ = try await send("initialize", status: 403)
         request.setValue(nil, forHTTPHeaderField: "Origin")
@@ -536,6 +650,9 @@ final class StudioMCPTests: XCTestCase {
         server.allowImageGeneration = true
         try await call("generateFromImage", ["model": "unknown", "imageBase64": encoded], fails: true)
         try await call("generateFromImage", ["model": "tripoSR", "imageBase64": encoded, "count": 2], fails: true)
+        try await call("generateFromImage", ["model": "trellis2", "imageBase64": encoded, "pipeline": "1536_cascade"], fails: true)
+        try await call("generateFromImage", ["model": "trellis2", "imageBase64": encoded, "pipeline": 512], fails: true)
+        try await call("generateFromImage", ["model": "tripoSR", "imageBase64": encoded, "pipeline": "512"], fails: true)
         try await call("generateEntity", ["prompt": "tower"], fails: true)
         let originalModel = app.generationModel
         let originalMode = app.inputMode
@@ -599,22 +716,30 @@ final class StudioMCPTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let tokenURL = dir.appendingPathComponent("token.txt")
-        let tokenFile = StudioMCPTokenFile(defaults: defaults, directURL: tokenURL)
+        let tokenURL = dir.appendingPathComponent("Mesquette/MCP/token.txt")
+        let tokenFile = StudioMCPTokenFile(defaults: defaults, supportDirectory: dir)
         let server = StudioMCPServer(tokenFile: tokenFile)
         defer { server.stop() }
 
-        // Pre-seed permissive 0644 file to verify writeInPlace tightens permissions to 0600.
-        FileManager.default.createFile(
-            atPath: tokenURL.path,
-            contents: Data("stale".utf8),
-            attributes: [.posixPermissions: 0o644]
-        )
-
+        defaults.set(Data([1]), forKey: "mesquette.mcp.tokenFileBookmark")
         try await startAndWaitForPort(server)
-        let firstToken = server.token
-        XCTAssertFalse(firstToken.isEmpty)
+        XCTAssertNil(server.tokenFileDisplayPath)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tokenURL.path))
+        server.enableTokenFile()
         XCTAssertNil(server.tokenFileError)
+        XCTAssertEqual(server.tokenFileDisplayPath, tokenURL.path)
+        XCTAssertNil(defaults.data(forKey: "mesquette.mcp.tokenFileBookmark"))
+        XCTAssertTrue(try String(contentsOf: tokenURL, encoding: .utf8) == "\(server.token)\n")
+        server.stop()
+
+        // Reopen with fresh state and a permissive file to verify 0600 on rotation.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tokenURL.path)
+        let reopened = StudioMCPServer(tokenFile: StudioMCPTokenFile(defaults: defaults, supportDirectory: dir))
+        defer { reopened.stop() }
+        try await startAndWaitForPort(reopened)
+        let firstToken = reopened.token
+        XCTAssertFalse(firstToken.isEmpty)
+        XCTAssertNil(reopened.tokenFileError)
         XCTAssertEqual(try String(contentsOf: tokenURL, encoding: .utf8), "\(firstToken)\n")
         let inactive = StudioMCPServer(tokenFile: tokenFile)
         inactive.stop()
@@ -622,17 +747,17 @@ final class StudioMCPTests: XCTestCase {
         let attrs = try FileManager.default.attributesOfItem(atPath: tokenURL.path)
         XCTAssertEqual(attrs[.posixPermissions] as? Int, 0o600)
 
-        server.stop()
+        reopened.stop()
         XCTAssertTrue(FileManager.default.fileExists(atPath: tokenURL.path))
         XCTAssertEqual(try String(contentsOf: tokenURL, encoding: .utf8), "")
 
-        try await startAndWaitForPort(server)
-        let secondToken = server.token
+        try await startAndWaitForPort(reopened)
+        let secondToken = reopened.token
         XCTAssertNotEqual(secondToken, firstToken)
         XCTAssertEqual(try String(contentsOf: tokenURL, encoding: .utf8), "\(secondToken)\n")
 
-        server.forgetTokenFile()
-        XCTAssertNil(server.tokenFileDisplayPath)
+        reopened.forgetTokenFile()
+        XCTAssertNil(reopened.tokenFileDisplayPath)
         XCTAssertEqual(try String(contentsOf: tokenURL, encoding: .utf8), "")
     }
 
@@ -642,15 +767,29 @@ final class StudioMCPTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("StudioMCPMissingParent-\(UUID().uuidString)", isDirectory: true)
-        let missingURL = dir.appendingPathComponent("token.txt")
-        let tokenFile = StudioMCPTokenFile(defaults: defaults, directURL: missingURL)
+            .appendingPathComponent("StudioMCPLink-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("unrelated.txt")
+        try Data("unchanged".utf8).write(to: target)
+        let folder = dir.appendingPathComponent("Mesquette/MCP")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let link = folder.appendingPathComponent("token.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let tokenFile = StudioMCPTokenFile(defaults: defaults, supportDirectory: dir)
         let server = StudioMCPServer(tokenFile: tokenFile)
         defer { server.stop() }
 
         try await startAndWaitForPort(server)
+        server.enableTokenFile()
         XCTAssertTrue(server.enabled)
         XCTAssertNotNil(server.tokenFileError)
+        XCTAssertFalse(tokenFile.hasDestination)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "unchanged")
+        try FileManager.default.removeItem(at: link)
+        server.enableTokenFile()
+        XCTAssertNil(server.tokenFileError)
+        XCTAssertTrue(tokenFile.hasDestination)
     }
 }
 #endif

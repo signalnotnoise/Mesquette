@@ -155,13 +155,13 @@ struct SceneEffects: Codable, Equatable {
         let animation = studio.animation
         // All emitters share a bounded set of timeline evaluations.
         let lifetime = fx.emitters.map(\.lifetime).max() ?? 1
-        let samples = (0...32).map { i -> [UUID: StudioAnimation.Pose] in
+        let samples = try (0...32).map { i -> [UUID: StudioAnimation.Pose] in
             guard let animation else { return [:] }
             var t = Double(time) - Double(lifetime)*Double(i)/32
             if t < 0 && animation.clip.loop {
                 t = t.truncatingRemainder(dividingBy: animation.clip.duration) + animation.clip.duration
             }
-            return animation.sample(max(0,t), positions: positions)
+            return try animation.sample(max(0,t), positions: positions)
         }
         for (index,e) in fx.emitters.enumerated() {
             guard let object = scene.objects.first(where: { $0.id == e.entityId }) else { continue }

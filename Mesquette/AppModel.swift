@@ -10,6 +10,39 @@ import RealityKit
 import MLX3DRuntime
 import ShapERuntime
 
+/// Generation model selected in the app. The `shapE`/`tripoSR` raw values
+/// match `MLX3DBackend` so persisted preferences carry over. `trellis2`
+/// has no `MLX3DBackend` case: it is the externally registered
+/// `TRELLIS2Provider` from the trellis.2-mlx-swift package. `flito`
+/// exists only so macOS picker bindings can represent the FLiTo studio
+/// selection; `AppModel.generationModel` itself never stores `.flito`.
+enum AppGenerationModel: String, Hashable, Sendable, CaseIterable {
+    case shapE, tripoSR, flito, trellis2
+
+    /// The builtin backend, if this model is one (TRELLIS.2 is not).
+    var mlxBackend: MLX3DBackend? {
+        switch self {
+        case .shapE: .shapE
+        case .tripoSR: .tripoSR
+        case .flito: .flito
+        case .trellis2: nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .shapE: "Shap-E"
+        case .tripoSR: "TripoSR"
+        case .flito: "FLiTo"
+        case .trellis2: "TRELLIS.2"
+        }
+    }
+
+    /// Image-only models can never serve text or pin generation; those
+    /// always use Shap-E (app invariant).
+    var isImageOnly: Bool { self == .tripoSR || self == .trellis2 }
+}
+
 /// Maintains app-wide state shared across both platforms.
 @MainActor
 @Observable
@@ -23,12 +56,13 @@ class AppModel {
     // MARK: - Generation UI state (shared)
     enum InputMode: Hashable, Sendable { case text, image }
 
-    /// Selected generation backend. TripoSR is image-to-3D only, so picking
-    /// it forces image input; text/pin flows stay on Shap-E. Persisted.
-    var generationModel: MLX3DBackend = AppModel.persistedGenerationModel() {
+    /// Selected generation model. TripoSR and TRELLIS.2 are image-to-3D
+    /// only, so picking either forces image input; text/pin flows stay
+    /// on Shap-E. Persisted.
+    var generationModel: AppGenerationModel = AppModel.persistedGenerationModel() {
         didSet {
             UserDefaults.standard.set(generationModel.rawValue, forKey: "Mesquette.generationModel")
-            if generationModel == .tripoSR, inputMode == .text {
+            if generationModel.isImageOnly, inputMode == .text {
                 inputMode = .image
             }
         }
@@ -36,7 +70,7 @@ class AppModel {
     var inputMode: InputMode = .text {
         didSet {
             // Switching back to text (including history reuse) always selects Shap-E.
-            if inputMode == .text && generationModel == .tripoSR {
+            if inputMode == .text && generationModel.isImageOnly {
                 generationModel = .shapE
             }
             // Adjust default guidance scale based on the selected mode
@@ -57,8 +91,12 @@ class AppModel {
     var originalInputImage: InputImage?
     var removeImageBackground = true
     var tripoSettings = TripoSettings()
+    var trellisSettings = TrellisSettings()
 
     var imageSettingsSummary: String {
+        if generationModel == .trellis2 {
+            return "\(trellisSettings.pipeline) · seed \(seed)"
+        }
         if generationModel == .tripoSR {
             return "\(tripoSettings.imageSide) px · \(tripoSettings.foregroundPercent)% fill · \(tripoSettings.gridSize)³ grid"
         }
@@ -66,7 +104,7 @@ class AppModel {
     }
 
     var selectedImage: InputImage? {
-        if generationModel == .tripoSR || !removeImageBackground {
+        if generationModel.isImageOnly || !removeImageBackground {
             return originalInputImage ?? inputImage
         }
         return inputImage
@@ -325,19 +363,23 @@ class AppModel {
     static func persistedGenerationModel(
         defaults: UserDefaults = .standard,
         key: String = "Mesquette.generationModel"
-    ) -> MLX3DBackend {
+    ) -> AppGenerationModel {
         switch defaults.string(forKey: key) {
         case "triposr", "tripoSR": return .tripoSR
-        default: return .shapE  // Only mesh backends belong in the mesh picker.
+        case "trellis2": return .trellis2
+        default: return .shapE  // Only mesh models belong in the mesh picker.
         }
     }
 
     init() {
-        // didSet does not fire during init: enforce the TripoSR/image invariant
-        // for a restored TripoSR preference here.
-        if generationModel == .tripoSR {
+        // didSet does not fire during init: enforce the image-only invariant
+        // for a restored TripoSR/TRELLIS.2 preference here.
+        if generationModel.isImageOnly {
             inputMode = .image
         }
+        // TrellisSettings is session-only state; align its pipeline with the
+        // current quality preset (applyQualityPreset keeps them in sync after).
+        trellisSettings.pipeline = qualityPreset.trellisPipeline
         guard !RuntimeLaunchContext.isXcodePreview else { return }
         directorAvailability = DirectorAvailabilityChecker.current()
         Task {
@@ -352,9 +394,16 @@ class AppModel {
         gridSize = preset.gridSize
         enableLivePartials = preset.enableLivePartials
         usesGPU = preset.usesGPUForFinalExtract
+        trellisSettings.pipeline = preset.trellisPipeline
     }
 
     func resetGenerationParameters() {
+        if generationModel == .trellis2 {
+            trellisSettings = TrellisSettings()
+            trellisSettings.pipeline = qualityPreset.trellisPipeline
+            seed = 0
+            return
+        }
         if generationModel == .tripoSR {
             tripoSettings = TripoSettings()
             return
@@ -372,19 +421,21 @@ class AppModel {
     /// Snapshot of params used for a generation (stored on completed records).
     func currentParamsSnapshot(forText: Bool = false) -> GenerationParams {
         let tripo = !forText && generationModel == .tripoSR ? tripoSettings : nil
+        let trellis = !forText && generationModel == .trellis2 ? trellisSettings : nil
         return GenerationParams(
             qualityPreset: qualityPreset.rawValue,
-            batchSize: tripo == nil ? batchSize : 1,
+            batchSize: tripo == nil && trellis == nil ? batchSize : 1,
             guidanceScale: guidanceScale,
             numInferenceSteps: numInferenceSteps,
             gridSize: tripo?.gridSize ?? gridSize,
             queryBatchSize: tripo?.queryBatchSize ?? queryBatchSize,
             seed: seed,
             usesGPU: tripo?.usesGPU ?? usesGPU,
-            enableLivePartials: tripo == nil && enableLivePartials,
+            enableLivePartials: tripo == nil && trellis == nil && enableLivePartials,
             inputMode: !forText && inputMode == .image ? "image" : "text",
             tripoSettings: tripo,
-            removeImageBackground: !forText && inputMode == .image && tripo == nil ? removeImageBackground : nil
+            removeImageBackground: !forText && inputMode == .image && tripo == nil && trellis == nil ? removeImageBackground : nil,
+            trellisSettings: trellis
         )
     }
 }

@@ -141,16 +141,17 @@ struct MacChatPanelView: View {
     private var modelPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Model").font(.subheadline.weight(.medium))
-            Picker("Model", selection: Binding<MLX3DBackend>(
+            Picker("Model", selection: Binding<AppGenerationModel>(
                 get: { splats.isSelected ? .flito : appModel.generationModel },
                 set: { backend in
                     splats.select(backend, appModel: appModel)
                 }
             )) {
-                Text("Shap-E").tag(MLX3DBackend.shapE)
-                Text("TripoSR").tag(MLX3DBackend.tripoSR)
+                Text("Shap-E").tag(AppGenerationModel.shapE)
+                Text("TripoSR").tag(AppGenerationModel.tripoSR)
+                Text("TRELLIS.2").tag(AppGenerationModel.trellis2)
                 if FLiToStudio.isAvailable {
-                    Text("FLiTo").tag(MLX3DBackend.flito)
+                    Text("FLiTo").tag(AppGenerationModel.flito)
                 }
             }
             .pickerStyle(.segmented)
@@ -176,6 +177,11 @@ struct MacChatPanelView: View {
                         .font(.caption2)
                         .foregroundStyle(Color.mqTextSecondary)
                 }
+                if appModel.generationModel == .trellis2 {
+                    Text("TRELLIS.2 converts one image to a PBR mesh. It downloads an 8 GB model bundle once and needs Meta's gated DINOv3 (your own Hugging Face token in HF_TOKEN). For text prompts and pin scenes, switch to Shap-E.")
+                        .font(.caption2)
+                        .foregroundStyle(Color.mqTextSecondary)
+                }
             }
 
             // Mode
@@ -187,9 +193,9 @@ struct MacChatPanelView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .disabled(appModel.isGenerating || appModel.generationModel == .tripoSR)
-            .help(appModel.generationModel == .tripoSR
-                  ? "TripoSR is image-to-3D only"
+            .disabled(appModel.isGenerating || appModel.generationModel.isImageOnly)
+            .help(appModel.generationModel.isImageOnly
+                  ? "\(appModel.generationModel.label) is image-to-3D only"
                   : "Text describes a model; Image converts a photo to 3D")
 
             if appModel.generationModel == .shapE {

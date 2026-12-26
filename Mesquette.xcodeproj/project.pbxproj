@@ -19,7 +19,10 @@
 		B0A5E70A2F8DA96D002518F6 /* AssetDownloader.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0A5E7012F8DA96D002518F6 /* AssetDownloader.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		BA018C002F8DA96D002518F6 /* HybridMetal in Frameworks */ = {isa = PBXBuildFile; productRef = BA018C012F8DA96D002518F6 /* HybridMetal */; };
 		C7F00D132FA2CB950050C230 /* MLX3DRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = C7F00D122FA2CB950050C230 /* MLX3DRuntime */; };
+		D34000A32FA2CB950050C230 /* TRELLIS2Provider in Frameworks */ = {isa = PBXBuildFile; productRef = D34000A22FA2CB950050C230 /* TRELLIS2Provider */; };
+		D34000A52FA2CB950050C230 /* TRELLIS2Runtime in Frameworks */ = {isa = PBXBuildFile; productRef = D34000A42FA2CB950050C230 /* TRELLIS2Runtime */; };
 		F1170D132FA2CB950050C230 /* FLiToRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = F1170D122FA2CB950050C230 /* FLiToRuntime */; };
+		FE918C002F8DA96D002518F6 /* SpatialRig in Frameworks */ = {isa = PBXBuildFile; productRef = FE918C012F8DA96D002518F6 /* SpatialRig */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -114,12 +117,15 @@
 			files = (
 				F1170D132FA2CB950050C230 /* FLiToRuntime in Frameworks */,
 				C7F00D132FA2CB950050C230 /* MLX3DRuntime in Frameworks */,
+				D34000A32FA2CB950050C230 /* TRELLIS2Provider in Frameworks */,
+				D34000A52FA2CB950050C230 /* TRELLIS2Runtime in Frameworks */,
 				933ABE3A2F8DA9F7002518F6 /* ShapERuntime in Frameworks */,
 				933ABE372F8DA9CB002518F6 /* MLXNN in Frameworks */,
 				933ABE352F8DA9CB002518F6 /* MLXLinalg in Frameworks */,
 				933ABE2F2F8DA9CB002518F6 /* MLX in Frameworks */,
 				933ABE0C2F8DA96D002518F6 /* RealityKitContent in Frameworks */,
 				BA018C002F8DA96D002518F6 /* HybridMetal in Frameworks */,
+				FE918C002F8DA96D002518F6 /* SpatialRig in Frameworks */,
 				933ABE332F8DA9CB002518F6 /* MLXFast in Frameworks */,
 				933ABE312F8DA9CB002518F6 /* MLXFFT in Frameworks */,
 			);
@@ -198,6 +204,7 @@
 			packageProductDependencies = (
 				933ABE0B2F8DA96D002518F6 /* RealityKitContent */,
 				BA018C012F8DA96D002518F6 /* HybridMetal */,
+				FE918C012F8DA96D002518F6 /* SpatialRig */,
 				933ABE2E2F8DA9CB002518F6 /* MLX */,
 				933ABE302F8DA9CB002518F6 /* MLXFFT */,
 				933ABE322F8DA9CB002518F6 /* MLXFast */,
@@ -206,6 +213,8 @@
 				933ABE392F8DA9F7002518F6 /* ShapERuntime */,
 				F1170D122FA2CB950050C230 /* FLiToRuntime */,
 				C7F00D122FA2CB950050C230 /* MLX3DRuntime */,
+				D34000A22FA2CB950050C230 /* TRELLIS2Provider */,
+				D34000A42FA2CB950050C230 /* TRELLIS2Runtime */,
 			);
 			productName = Mesquette;
 			productReference = 933ABE062F8DA96D002518F6 /* Mesquette.app */;
@@ -289,10 +298,12 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				BA018C022F8DA96D002518F6 /* XCRemoteSwiftPackageReference "hybrid-metal-swift" */,
+				FE918C022F8DA96D002518F6 /* XCLocalSwiftPackageReference "../spatial-rig-swift" */,
 				933ABE2D2F8DA9CB002518F6 /* XCRemoteSwiftPackageReference "mlx-swift" */,
 				933ABE382F8DA9F7002518F6 /* XCRemoteSwiftPackageReference "shap-e-mlx-swift" */,
 				F1170D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "flito-mlx-swift" */,
 				C7F00D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "mlx-3d-runtime-swift" */,
+				D34000A12FA2CB950050C230 /* XCRemoteSwiftPackageReference "trellis.2-mlx-swift" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 933ABE072F8DA96D002518F6 /* Products */;
@@ -793,6 +804,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		FE918C022F8DA96D002518F6 /* XCLocalSwiftPackageReference "../spatial-rig-swift" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../spatial-rig-swift";
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		933ABE2D2F8DA9CB002518F6 /* XCRemoteSwiftPackageReference "mlx-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -815,7 +833,7 @@
 			repositoryURL = "https://github.com/signalnotnoise/hybrid-metal-swift";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.1.0;
+				minimumVersion = 0.2.0;
 			};
 		};
 		C7F00D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "mlx-3d-runtime-swift" */ = {
@@ -823,7 +841,15 @@
 			repositoryURL = "https://github.com/signalnotnoise/mlx-3d-runtime-swift";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.3.0;
+				minimumVersion = 0.6.0;
+			};
+		};
+		D34000A12FA2CB950050C230 /* XCRemoteSwiftPackageReference "trellis.2-mlx-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/signalnotnoise/trellis.2-mlx-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.2.0;
 			};
 		};
 		F1170D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "flito-mlx-swift" */ = {
@@ -881,10 +907,24 @@
 			package = C7F00D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "mlx-3d-runtime-swift" */;
 			productName = MLX3DRuntime;
 		};
+		D34000A22FA2CB950050C230 /* TRELLIS2Provider */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D34000A12FA2CB950050C230 /* XCRemoteSwiftPackageReference "trellis.2-mlx-swift" */;
+			productName = TRELLIS2Provider;
+		};
+		D34000A42FA2CB950050C230 /* TRELLIS2Runtime */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D34000A12FA2CB950050C230 /* XCRemoteSwiftPackageReference "trellis.2-mlx-swift" */;
+			productName = TRELLIS2Runtime;
+		};
 		F1170D122FA2CB950050C230 /* FLiToRuntime */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = F1170D112FA2CB950050C230 /* XCRemoteSwiftPackageReference "flito-mlx-swift" */;
 			productName = FLiToRuntime;
+		};
+		FE918C012F8DA96D002518F6 /* SpatialRig */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SpatialRig;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

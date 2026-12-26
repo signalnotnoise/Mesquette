@@ -299,8 +299,9 @@ struct PhotoModelPicker: View {
 
     var body: some View {
         Picker("Image model", selection: $appModel.generationModel) {
-            Text("Shap-E").tag(MLX3DBackend.shapE)
-            Text("TripoSR").tag(MLX3DBackend.tripoSR)
+            Text("Shap-E").tag(AppGenerationModel.shapE)
+            Text("TripoSR").tag(AppGenerationModel.tripoSR)
+            Text("TRELLIS.2").tag(AppGenerationModel.trellis2)
         }
         .pickerStyle(.segmented)
         .disabled(appModel.isGenerating || appModel.isProcessingImage)

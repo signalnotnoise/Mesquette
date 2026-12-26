@@ -15,6 +15,10 @@ import MLX3DRuntime
 import FLiToRuntime
 #endif
 import ShapERuntime
+import TRELLIS2Provider
+import TRELLIS2Runtime
+// TRELLIS2Runtime also exports a `Mesh`; this file's `Mesh` is MLX3D's.
+import struct MLX3DRuntime.Mesh
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -115,6 +119,8 @@ actor GenerationSessionStore {
     static let shared = GenerationSessionStore()
 
     private let session = MLX3DSession()
+    /// TRELLIS.2 is an externally registered provider, not a session builtin.
+    private var trellis2Registered = false
     #if os(iOS)
     private var cachedTripoURL: URL?
     #endif
@@ -405,6 +411,58 @@ actor GenerationSessionStore {
         return Self.meshResult(from: mesh)
     }
 
+    /// TRELLIS.2 single-image generation via the externally registered
+    /// `TRELLIS2Provider`. The image must already be a foreground cutout
+    /// (the caller owns that policy, as with TripoSR). Weights come from
+    /// the published Q8 bundle plus the user's own gated DINOv3 download;
+    /// see `HFBundleDownloader.resolveTRELLIS2Bundle` and
+    /// `resolveDINOv3Weights` for the access rules.
+    func trellisMesh(
+        cgImage: CGImage,
+        settings: TrellisSettings,
+        seed: Int,
+        progress: (@Sendable (String, Int, Int, [MeshResult]?) -> Void)?
+    ) async throws -> (preview: MeshResult, materialMesh: PreparedMaterialMesh?) {
+        await MLXForegroundGPU.prepare()
+        #if os(macOS)
+        Self.applyDeviceCachePolicy()
+        #endif
+        if !trellis2Registered {
+            try await session.register(TRELLIS2Provider.self)
+            trellis2Registered = true
+        }
+        let bundle = try await HFBundleDownloader.resolveTRELLIS2Bundle()
+        let dino = try await HFBundleDownloader.resolveDINOv3Weights()
+        let key = MLX3DProviderKey(
+            id: TRELLIS2Provider.descriptor.id, bundleURL: bundle, auxiliaryURLs: [dino])
+        var trellisOptions = TRELLIS2GenerationOptions(seed: UInt64(clamping: seed))
+        switch settings.pipeline {
+        case "512": trellisOptions.pipelineType = .resolution512
+        case "1024": trellisOptions.pipelineType = .resolution1024
+        default: trellisOptions.pipelineType = .cascade1024
+        }
+        try await session.load(provider: key)
+        let output: MLX3DOutput
+        do {
+            output = try await session.generate(
+                .imageToMesh(.cgImage(cgImage), options: .custom(trellisOptions)),
+                using: key,
+                progress: progress.map { handler -> MLX3DProgressHandler in
+                    { event in handler(event.phase, event.step, event.totalSteps, nil) }
+                }
+            )
+        } catch {
+            await session.unload(provider: key)
+            throw error
+        }
+        await session.unload(provider: key)
+        try Task.checkCancellation()
+        guard case .meshes(let meshes) = output, let mesh = meshes.first else {
+            throw GenerationLoadError.bundleNotFound
+        }
+        return try Self.prepareTrellisMesh(mesh)
+    }
+
     #if os(macOS)
     func gaussianSplats(image: CGImage, bundle: URL, cutout: Bool,
                         progress: @escaping @Sendable (String) -> Void) async throws -> GaussianSplats {
@@ -443,35 +501,109 @@ actor GenerationSessionStore {
 
     // MARK: - Mesh conversion
 
-    /// Package `Mesh` (plain arrays) → the app's tensor-backed `MeshResult`.
-    /// The single conversion point between the two mesh representations.
-    nonisolated static func meshResult(from mesh: Mesh) -> MeshResult {
-        func tensor<T>(_ values: [T], _ type: TensorDataType, shape: [Int]) -> RuntimeTensor {
-            let data = values.withUnsafeBytes { Data($0) }
-            // Counts come from a validated package mesh; a mismatch is a
-            // programmer error in the conversion, surfaced in debug.
-            return try! RuntimeTensor(name: "mlx3d", shape: shape, dataType: type, data: data)
+    /// TRELLIS.2 supplies Z-up coordinates. Only the table preview uses Y up.
+    /// History USDZ export independently converts the untouched native source.
+    nonisolated static func prepareTrellisMesh(_ mesh: Mesh) throws -> (preview: MeshResult, materialMesh: PreparedMaterialMesh?) {
+        #if MLX_PBR
+        if let pbr = mesh.pbr {
+            try mesh.validatePBR()
+            var preview: [String: RuntimeTensor] = [:]
+            if let normals = pbr.normals {
+                preview["normal"] = try tableVectors(normals)
+            }
+            // SceneKit interpolates these two coordinates against independent linear ramps.
+            // Only a single untextured material can be represented by one vertex stream.
+            if pbr.materials.count == 1, pbr.textures.isEmpty {
+                let material = pbr.materials[0]
+                let base = material.baseColorFactor ?? SIMD3<Float>(repeating: 1)
+                func linear(_ value: Float) -> Float {
+                    value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+                }
+                var colors = [Float]()
+                var mr = [Float]()
+                colors.reserveCapacity(mesh.vertexCount * 4)
+                mr.reserveCapacity(mesh.vertexCount * 2)
+                for i in 0..<mesh.vertexCount {
+                    if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+                    for c in 0..<3 {
+                        colors.append(linear(mesh.vertexColors?[3 * i + c] ?? 1) * base[c])
+                    }
+                    let alpha = (pbr.opacity?[i] ?? 1) * (material.opacityFactor ?? 1)
+                    switch material.alphaMode {
+                    case .opaque: colors.append(1)
+                    case .blend: colors.append(alpha)
+                    case .mask(let cutoff): colors.append(alpha < cutoff ? 0 : 1)
+                    }
+                    let metal = (pbr.metallic?[i] ?? (material.metallicFactor == nil ? 0 : 1)) * (material.metallicFactor ?? 1)
+                    let rough = (pbr.roughness?[i] ?? (material.roughnessFactor == nil ? 0.5 : 1)) * (material.roughnessFactor ?? 1)
+                    mr.append(metal)
+                    mr.append(rough)
+                }
+                preview["RGBA"] = tensor(colors, .float32, shape: [mesh.vertexCount, 4])
+                preview["metallicRoughness"] = tensor(mr, .float32, shape: [mesh.vertexCount, 2])
+            }
+            let result = meshResult(from: mesh, vertices: try tableVectors(mesh.positions), channels: preview)
+            return (result, try PreparedMaterialMesh(source: mesh, preview: result))
         }
+        #endif
+        return (meshResult(from: mesh, vertices: try tableVectors(mesh.positions), channels: nil), nil)
+    }
+
+    /// Right-handed basis change (x, y, z) -> (x, z, -y) preserves winding.
+    /// Transform the tensor copy directly to avoid another full-size vertex array.
+    nonisolated private static func tableVectors(_ xyz: [Float]) throws -> RuntimeTensor {
+        guard xyz.count.isMultiple(of: 3) else {
+            throw MLX3DProviderError.invalidOutput(TRELLIS2Provider.descriptor.id)
+        }
+        var data = xyz.withUnsafeBytes { Data($0) }
+        try data.withUnsafeMutableBytes { bytes in
+            let values = bytes.bindMemory(to: Float.self)
+            for i in stride(from: 0, to: values.count, by: 3) {
+                if i.isMultiple(of: 49152) { try Task.checkCancellation() }
+                let y = values[i + 1]
+                values[i + 1] = values[i + 2]
+                values[i + 2] = -y
+            }
+        }
+        return try RuntimeTensor(name: "mlx3d", shape: [xyz.count / 3, 3], dataType: .float32, data: data)
+    }
+
+    // Shape and byte count are derived from the same validated arrays.
+    nonisolated private static func tensor<T>(_ values: [T], _ type: TensorDataType, shape: [Int]) -> RuntimeTensor {
+        let data = values.withUnsafeBytes { Data($0) }
+        return try! RuntimeTensor(name: "mlx3d", shape: shape, dataType: type, data: data)
+    }
+
+    nonisolated static func meshResult(from mesh: Mesh) -> MeshResult {
         let vertices = tensor(mesh.positions, .float32, shape: [mesh.vertexCount, 3])
+        return meshResult(from: mesh, vertices: vertices, channels: nil)
+    }
+
+    nonisolated private static func meshResult(
+        from mesh: Mesh, vertices: RuntimeTensor, channels initial: [String: RuntimeTensor]?
+    ) -> MeshResult {
         let faces = tensor(mesh.faces, .int32, shape: [mesh.faceCount, 3])
-        var channels: [String: RuntimeTensor]?
-        if let rgb = mesh.vertexColors, rgb.count == mesh.vertexCount * 3 {
+        var channels = initial
+        if channels?["RGBA"] == nil, let rgb = mesh.vertexColors, rgb.count == mesh.vertexCount * 3 {
             var rgba: [Float] = []
             rgba.reserveCapacity(mesh.vertexCount * 4)
             for i in 0..<mesh.vertexCount {
                 rgba.append(contentsOf: [rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], 1])
             }
-            channels = ["RGBA": tensor(rgba, .float32, shape: [mesh.vertexCount, 4])]
+            if channels == nil { channels = [:] }
+            channels?["RGBA"] = tensor(rgba, .float32, shape: [mesh.vertexCount, 4])
         }
         var minC: [Float] = [0, 0, 0]
         var maxC: [Float] = [0, 0, 0]
-        if mesh.vertexCount > 0 {
-            minC = [mesh.positions[0], mesh.positions[1], mesh.positions[2]]
+        vertices.data.withUnsafeBytes { bytes in
+            let positions = bytes.bindMemory(to: Float.self)
+            guard positions.count >= 3 else { return }
+            minC = [positions[0], positions[1], positions[2]]
             maxC = minC
-            for i in stride(from: 0, to: mesh.positions.count, by: 3) {
+            for i in stride(from: 0, to: positions.count, by: 3) {
                 for a in 0..<3 {
-                    minC[a] = min(minC[a], mesh.positions[i + a])
-                    maxC[a] = max(maxC[a], mesh.positions[i + a])
+                    minC[a] = min(minC[a], positions[i + a])
+                    maxC[a] = max(maxC[a], positions[i + a])
                 }
             }
         }

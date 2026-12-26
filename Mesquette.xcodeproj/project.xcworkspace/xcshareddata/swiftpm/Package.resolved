@@ -1,13 +1,13 @@
 {
-  "originHash" : "584ba0f636413d17892fe228f47786b4649c55aeb26cb4e12a373ac4ce2bf386",
+  "originHash" : "a631a3856a9600d952635afddb5a4858cd4affadb23863ce9024fdbc4d6f1fdb",
   "pins" : [
     {
       "identity" : "flito-mlx-swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/signalnotnoise/flito-mlx-swift.git",
       "state" : {
-        "revision" : "0420d7d2aac22bce0196b4cd605ab2c35b1c55db",
-        "version" : "0.1.0"
+        "revision" : "33512e85344f56ed08f70235b28d88705585fbfc",
+        "version" : "0.1.1"
       }
     },
     {
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/signalnotnoise/hybrid-metal-swift",
       "state" : {
-        "revision" : "229b0db3ac8f4febfe81a4db5c6456ee773f153f",
-        "version" : "0.1.0"
+        "revision" : "4549b605b67c84bbeba53311c2e8dd56bfd0fb83",
+        "version" : "0.2.0"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/signalnotnoise/mlx-3d-runtime-swift",
       "state" : {
-        "revision" : "0999ffb37292ec5db6e9b8ba5c0f8b7a94ea4f7c",
-        "version" : "0.3.0"
+        "revision" : "e054be4207d83cdbea10aed9396df98968813f42",
+        "version" : "0.6.0"
       }
     },
     {
@@ -53,6 +53,15 @@
       "state" : {
         "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
         "version" : "1.1.1"
+      }
+    },
+    {
+      "identity" : "trellis.2-mlx-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/signalnotnoise/trellis.2-mlx-swift",
+      "state" : {
+        "revision" : "8ec1bdf40f8bd98ffa78ae037571883ebb50a748",
+        "version" : "0.2.0"
       }
     },
     {

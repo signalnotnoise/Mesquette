@@ -60,6 +60,12 @@ Mesquette builds on three standalone Swift packages (all MIT):
 git clone https://github.com/signalnotnoise/Mesquette.git
 ```
 
+## TRELLIS.2 and the Metal viewport
+
+The project uses TRELLIS.2 0.2.0, MLX3DRuntime 0.6.0 and HybridMetal 0.2.0 for image generation, material-aware USDZ export and mesh LOD. Clone the private SpatialRig package beside the project as described below. The gated DINOv3 checkpoint requires your own approved Hugging Face account. No weights are included. See [material handling](docs/wiki/3D-and-Export.md) and [MCP controls](docs/MCP.md).
+
+For local viewport profiling, point `MQ_SESSION_FILE` at the active MCP token file and run `/usr/bin/python3 scripts/profile-viewport.py --help`. Keep tokens and profiler recordings private.
+
 ## Model weights (not in git, not in the app)
 
 Weights are OpenAI's Shap-E + CLIP tensors converted for MLX (MIT, see
@@ -112,7 +118,7 @@ and run `scripts/check-knowledge-graph.sh` — see [AGENTS.md](AGENTS.md).
 
 ## Local MCP director on Mac
 
-See the [MCP reference](docs/MCP.md) for all 40 tools in the animation-enabled dev workspace (33 in the standalone project), viewport compatibility, permissions, JSON examples, troubleshooting and Codex and Ollama workflows.
+See the [MCP reference](docs/MCP.md) for all 51 tools in the animation-enabled dev workspace (35 in the standalone project), viewport compatibility, permissions, JSON examples, troubleshooting and Codex and Ollama workflows.
 
 Click **MCP** in the lower right of the viewport, enable local control and choose **Copy session token**. Only one window can own port 8765. The server is off by default. Turning it off or closing the studio revokes the token and the separate screenshot, text generation, image generation and export permissions. Jobs already submitted may finish. Session job IDs expire when the listener stops. Switching viewports preserves access to existing jobs with their original permissions.
 
@@ -139,6 +145,8 @@ T3 project registration uses `http://127.0.0.1:8765/mcp` with the Authorization 
 | Tool | Arguments and result |
 |---|---|
 | `getRendererCapabilities` | No arguments. Available models, selection, settings, permissions, camera tools and environments. |
+| `getViewportSize` | No arguments. Read live viewport pixels, backing scale and mode. |
+| `resizeViewport` | Set integer pixel `width` and `height` for this Mac window. Preserves camera settings and sidebar visibility. |
 | `getRendererStats` | No arguments. Recent FPS, app memory, visible meshes, triangles, Gaussian objects and splats. |
 | `selectGenerationModel` | `model` is `shapE`, `tripoSR` or `flito`. Requires the corresponding generation permission. |
 | `setGenerationSettings` | Update the selected model with a [validated settings patch](docs/MCP.md#generator-and-renderer-controls). |
@@ -192,4 +200,6 @@ support is best-effort.
 
 ### Local Gaussian animation development
 
-Until HybridMetal publishes its range API, use the sibling checkout with `GaussianTransform` in `../Mesquette-Dev.xcworkspace`. The optional `../Mesquette-Dev.xcworkspace/Animation.xcconfig` file enables the seven [timeline tools](docs/MCP.md#gaussian-timeline) for that workspace. Set `ANIMATION_signalnotnoise = HYBRID_ANIMATION` there, replacing `signalnotnoise` with the workspace parent directory's basename as a C identifier if different. The standalone project continues using the published renderer. Confirm the active build with MCP `tools/list`.
+Place the independent SpatialRig Swift package at `../spatial-rig-swift` before opening the project. Xcode resolves this local dependency for both builds. The development workspace exposes [nine rig tools](docs/MCP.md#spatialrig-articulation) for rigid Gaussian parts and visible unpinned meshes in Combined view, including mixed rigs.
+
+HybridMetal 0.2.0 includes the range API. The optional `../Mesquette-Dev.xcworkspace/Animation.xcconfig` file enables the seven [timeline tools](docs/MCP.md#gaussian-timeline) for that workspace. Set `ANIMATION_signalnotnoise = HYBRID_ANIMATION` there, replacing `signalnotnoise` with the workspace parent directory's basename as a C identifier if different. The standalone project continues using the published renderer. Confirm the active build with MCP `tools/list`.

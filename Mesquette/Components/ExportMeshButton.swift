@@ -79,6 +79,7 @@ struct ExportMeshButton: View {
     @MainActor
     private func export(_ format: MeshExportFormat) async {
         guard let mesh = record.latestMesh else { return }
+        let materialMesh = record.materialMesh?.source
         isExporting = true
         defer { isExporting = false }
 
@@ -91,7 +92,7 @@ struct ExportMeshButton: View {
             )
             let url = dir.appendingPathComponent(name)
             let delivered = try await Task.detached(priority: .userInitiated) { () -> URL in
-                try MeshExporter.export(mesh, to: url)
+                try MeshExporter.export(mesh, materialMesh: materialMesh, to: url)
                 if format == .obj {
                     return try MeshExporter.packageWavefrontExport(objURL: url)
                 }

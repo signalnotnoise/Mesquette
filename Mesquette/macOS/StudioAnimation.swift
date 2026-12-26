@@ -1,4 +1,7 @@
 #if os(macOS)
+#if HYBRID_ANIMATION
+import SpatialRig
+#endif
 import Foundation
 import HybridMetal
 import QuartzCore
@@ -61,6 +64,18 @@ struct StudioAnimation {
     private static func quaternion(_ v: SIMD4<Float>) -> simd_quatf {
         simd_quatf(real: v.x, imag: SIMD3(v.y,v.z,v.w)).normalized
     }
+
+    #if HYBRID_ANIMATION
+    var rig: StudioRig?
+    init(rig: StudioRig, objects: [SplatPreview.Object]) {
+        self.rig = rig
+        clip = Clip(camera: nil, parents: nil, name: "SpatialRig", duration: rig.player?.duration ?? 0,
+                    loop: rig.player?.clip.loop ?? false, tracks: [])
+        targets = Set(rig.bindings.values)
+        hierarchy = []
+        anchors = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.position) })
+    }
+    #endif
 
     let clip: Clip
     let targets: Set<UUID>
@@ -168,7 +183,10 @@ struct StudioAnimation {
         return SIMD3(v.x,v.y,v.z)
     }
 
-    func sample(_ t: Double, positions: [UUID: SIMD3<Float>]? = nil) -> [UUID: Pose] {
+    func sample(_ t: Double, positions: [UUID: SIMD3<Float>]? = nil) throws -> [UUID: Pose] {
+        #if HYBRID_ANIMATION
+        if let rig { return try rig.sample(t, positions: positions ?? anchors) }
+        #endif
         var poses: [UUID: Pose] = [:]
         for track in clip.tracks {
             let value = track.sample(t)
